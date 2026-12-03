@@ -1,6 +1,7 @@
 import type { Post } from "@/lib/posts/types";
 
-// A Vercel Blob implementation will be added behind this interface later.
+// Where the posts live: FileStore (local file), BlobStore (Vercel Blob) or
+// MemoryStore (tests). getStore() in index.ts picks one.
 export interface PostStore {
   readAll(): Promise<Post[]>;
   writeAll(posts: Post[]): Promise<void>;
