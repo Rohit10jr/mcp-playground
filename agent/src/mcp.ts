@@ -1,9 +1,16 @@
 import {
   Client,
+  ResourceNotFoundError,
   StreamableHTTPClientTransport,
+  UriTemplate,
   type CallToolResult,
   type FetchLike,
+  type GetPromptResult,
   type OAuthClientProvider,
+  type Prompt,
+  type ReadResourceResult,
+  type Resource,
+  type ResourceTemplateType,
   type Tool,
 } from "@modelcontextprotocol/client";
 import type { OAuthSettings, ServerConfig } from "./config.ts";
@@ -30,6 +37,26 @@ export type ConnectedServer = {
 };
 
 export type ServerFailure = { name: string; message: string };
+
+// A prompt as the user names it in /prompt: `name` is `blog__draft_post`,
+// `prompt.name` (`draft_post`) is what goes into prompts/get.
+export type RoutedPrompt = {
+  name: string;
+  server: string;
+  prompt: Prompt;
+};
+
+// What one server answered to a list request. A server that does not offer
+// the capability is not an error, just nothing to list.
+export type Listing<T> =
+  | { server: string; status: "ok"; items: T }
+  | { server: string; status: "unsupported" }
+  | { server: string; status: "failed"; message: string };
+
+export type ResourceListing = { resources: Resource[]; templates: ResourceTemplateType[] };
+
+// A failure to show to the user as it is: no stack trace, no retry.
+export class CommandError extends Error {}
 
 export type CreateTransport = (server: ServerConfig, authProvider?: OAuthClientProvider) => StreamableHTTPClientTransport;
 
@@ -94,6 +121,94 @@ export class McpConnections {
       throw new Error(`No connected server offers a tool named "${name}".`);
     }
     return route.server.client.callTool({ name: route.tool.tool.name, arguments: args });
+  }
+
+  // Resources and prompts are chosen by the host and the user, not the model,
+  // so these are called from slash commands, never from the agent loop. A
+  // server says in its capabilities (from server/discover or initialize)
+  // whether it offers them at all.
+  async listResources(): Promise<Listing<ResourceListing>[]> {
+    return Promise.all(
+      this.servers.map((server) =>
+        listing(server, "resources", async () => {
+          const [{ resources }, { resourceTemplates }] = await Promise.all([
+            server.client.listResources(),
+            server.client.listResourceTemplates(),
+          ]);
+          return { resources, templates: resourceTemplates };
+        }),
+      ),
+    );
+  }
+
+  // resources/read goes only to the server that owns the URI: the one whose
+  // resources/list names it, or whose URI template matches it.
+  async readResource(uri: string): Promise<{ server: string; result: ReadResourceResult }> {
+    const owner = await this.resourceOwner(uri);
+    try {
+      return { server: owner.config.name, result: await owner.client.readResource({ uri }) };
+    } catch (error) {
+      // The 2026-07-28 spec sends "not found" as -32602 with `data.uri`
+      // (older servers: -32002); the SDK turns either into this class.
+      if (error instanceof ResourceNotFoundError) {
+        throw new CommandError(`"${owner.config.name}" has no resource ${uri}: ${error.message}`);
+      }
+      throw new CommandError(`Could not read ${uri} from "${owner.config.name}": ${errorMessage(error)}`);
+    }
+  }
+
+  private async resourceOwner(uri: string): Promise<ConnectedServer> {
+    const listings = await this.listResources();
+    const usable = listings.filter((entry) => entry.status === "ok");
+    if (usable.length === 0) {
+      throw new CommandError("No connected server offers resources.");
+    }
+    const owner =
+      usable.find(({ items }) => items.resources.some((resource) => resource.uri === uri)) ??
+      usable.find(({ items }) => items.templates.some(({ uriTemplate }) => new UriTemplate(uriTemplate).match(uri)));
+    if (!owner) {
+      throw new CommandError(`No connected server lists ${uri} or a URI template that matches it. Type /resources.`);
+    }
+    return this.servers.find(({ config }) => config.name === owner.server)!;
+  }
+
+  async listPrompts(): Promise<Listing<RoutedPrompt[]>[]> {
+    return Promise.all(
+      this.servers.map((server) =>
+        listing(server, "prompts", async () =>
+          (await server.client.listPrompts()).prompts.map((prompt) => ({
+            name: prefixedToolName(server.config.name, prompt.name),
+            server: server.config.name,
+            prompt,
+          })),
+        ),
+      ),
+    );
+  }
+
+  // Accepts the prefixed name (`blog__draft_post`), like the tools, or the
+  // server's own name when only one server has a prompt by that name.
+  async getPrompt(name: string, args: Record<string, string>): Promise<{ prompt: RoutedPrompt; result: GetPromptResult }> {
+    const prompts = (await this.listPrompts()).flatMap((entry) => (entry.status === "ok" ? entry.items : []));
+    const exact = prompts.find((prompt) => prompt.name === name);
+    const bare = prompts.filter(({ prompt }) => prompt.name === name);
+    if (!exact && bare.length > 1) {
+      throw new CommandError(
+        `Several servers have a prompt "${name}": ${bare.map((prompt) => prompt.name).join(", ")}. Use the full name.`,
+      );
+    }
+    const prompt = exact ?? bare[0];
+    if (!prompt) {
+      throw new CommandError(`No connected server offers a prompt "${name}". Type /prompts.`);
+    }
+    const server = this.servers.find(({ config }) => config.name === prompt.server)!;
+    try {
+      // The server checks the arguments; missing or invalid ones come back
+      // as a -32602 protocol error, which ends up here.
+      return { prompt, result: await server.client.getPrompt({ name: prompt.prompt.name, arguments: args }) };
+    } catch (error) {
+      throw new CommandError(`"${prompt.server}" could not give the prompt ${prompt.name}: ${errorMessage(error)}`);
+    }
   }
 
   async close(): Promise<void> {
@@ -227,6 +342,22 @@ export function nameTools(server: string, tools: Tool[]): RoutedTool[] {
     byName.set(name, { name, server, tool });
   }
   return [...byName.values()];
+}
+
+async function listing<T>(
+  server: ConnectedServer,
+  capability: "resources" | "prompts",
+  list: () => Promise<T>,
+): Promise<Listing<T>> {
+  const name = server.config.name;
+  if (!server.client.getServerCapabilities()?.[capability]) {
+    return { server: name, status: "unsupported" };
+  }
+  try {
+    return { server: name, status: "ok", items: await list() };
+  } catch (error) {
+    return { server: name, status: "failed", message: errorMessage(error) };
+  }
 }
 
 export function errorMessage(error: unknown): string {

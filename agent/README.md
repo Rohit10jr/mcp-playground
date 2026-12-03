@@ -7,7 +7,7 @@ A terminal AI agent that works with several MCP servers at once: the blog's MCP 
 ## What it is in MCP terms
 
 - **Host**: this program. It owns the conversation, the LLM and the user, and decides what to run.
-- **Client**: inside the host, one MCP client per server (`src/mcp.ts`). It connects over Streamable HTTP, lists the server's tools and sends `tools/call`.
+- **Client**: inside the host, one MCP client per server (`src/mcp.ts`). It connects over Streamable HTTP, lists the server's tools and sends `tools/call`; for the slash commands it also lists and reads resources and gets prompts.
 - **Servers**: the blog's `/api/mcp` endpoint, which offers six tools (`list_posts`, `search_posts`, `get_post`, `create_post`, `update_post`, `delete_post`), and, when configured, Notion's `https://mcp.notion.com/mcp`, which needs an OAuth login (`src/oauth.ts`).
 
 **The LLM never speaks MCP.** The host translates the MCP tools into Groq's function-tool format (`src/tools.ts`); the model answers with a request to call a function by name; the host routes that call to the MCP server that owns the tool (the name's prefix says which, see [Working with several servers](#working-with-several-servers)), then hands the result back to the model as a `tool` message.
@@ -73,7 +73,7 @@ npm start -- --yes "delete the post titled Draft"   # approve confirmations up f
 npm start -- --verbose "list my posts"              # show the raw traffic
 ```
 
-In the chat, `/tools` lists the tools again and `/exit`, Ctrl+D or Ctrl+C quits. `npm start -- --logout` deletes stored OAuth logins (see [Connecting Notion](#connecting-notion)).
+In the chat, `/help` lists the slash commands (see [Resources and prompts: slash commands](#resources-and-prompts-slash-commands)), `/tools` lists the tools again and `/exit`, Ctrl+D or Ctrl+C quits. `npm start -- --logout` deletes stored OAuth logins (see [Connecting Notion](#connecting-notion)).
 
 ## Configuration
 
@@ -235,6 +235,53 @@ MCP servers that act on someone's account use OAuth 2.1: the agent never sees yo
 - **Filtering.** Every tool's name, description and input schema is sent to the model with **every** request. A server with many tools can cost thousands of tokens per request before you have typed anything, and Groq's free tier limits tokens per minute, so a large tool list leads to `429` rate-limit errors and slower, less accurate tool choice. `BLOG_TOOLS` and `NOTION_TOOLS` take a comma-separated list of the server's own tool names (without the prefix); unset means all tools. At startup and in `/tools` the agent prints, per server, how many tools are offered out of how many are available and the approximate size of their definitions (characters, and tokens estimated as characters / 4; the real count depends on the model). A name in an allow-list that the server does not offer produces a warning listing the available names.
 
   Advice: connect Notion once without `NOTION_TOOLS` to see its tools and their cost, then keep only the few you use (for example the search, fetch and create/update tools) in `.env.local`. If you hit rate limits with both servers, also trim `BLOG_TOOLS`.
+
+## Resources and prompts: slash commands
+
+Besides tools, an MCP server can offer **resources** (read-only data, such as the blog's `blog://posts/{id}`) and **prompts** (message templates, such as the blog's `draft_post`). What differs is who decides to use each one:
+
+| Primitive | Who decides | How this agent uses it |
+| --------- | ----------- | ---------------------- |
+| tool      | the model   | offered to the model on every request; the model asks for a call and the loop runs it (`tools/call`) |
+| resource  | the application (host) | never shown to the model as something to call; `/resources` lists them and `/read <uri>` adds one to the conversation as context (`resources/list`, `resources/templates/list`, `resources/read`) |
+| prompt    | the user    | `/prompts` lists them and `/prompt <name> key=value ...` fetches one (`prompts/get`) and sends its messages to the model as your turn |
+
+Lines that start with `/` are handled by the agent itself and never sent to the model as typed:
+
+| Command | What it does |
+| ------- | ------------ |
+| `/help` | lists the commands |
+| `/tools` | lists the tools the model can call, with their cost per request |
+| `/resources` | lists, per server, its resources and its URI templates; a server that does not offer resources is shown as `does not offer resources` |
+| `/read <uri>` | reads the resource from the server that lists it (or whose URI template matches) and adds its text to the conversation as a user message starting `Context from the resource <uri>`; prints its approximate size (characters / 4, like the tool definitions). It is sent with your next message, and with every later one, since the whole conversation goes with every request |
+| `/prompts` | lists the prompts with their arguments, under prefixed names like the tools (`blog__draft_post`) |
+| `/prompt <name> key=value ...` | gets the prompt from the server that owns it and runs its messages through the agent loop as your turn. Quote values with spaces: `topic="MCP resources"`. The server's own name (`draft_post`) also works while only one server has a prompt by that name |
+| `/exit` | quits |
+
+```
+you> /resources
+  blog: 1 resource
+    blog://posts/7b6ea24b-b543-49fe-adb7-f3c6f5747037  Hello from MCP  (text/markdown)
+  blog: 1 URI template (fill in the {...} part and /read it)
+    blog://posts/{id}  Blog post: One blog post as Markdown: the title as a heading, a metadata line, then the content.
+you> /read blog://posts/7b6ea24b-b543-49fe-adb7-f3c6f5747037
+Added blog://posts/7b6ea24b-b543-49fe-adb7-f3c6f5747037 from "blog" to the conversation: ~32 tokens (125 chars; approximate, chars/4).
+It is sent with your next message.
+you> /prompts
+  blog__draft_post  Draft a blog post: Ask the model to write a blog post on a topic, in an optional tone, and save it with create_post.
+    topic (required)  What the post should be about
+    tone              How it should sound, for example friendly, formal or playful
+you> /prompt draft_post topic="why MCP prompts are user-controlled" tone=brief
+Prompt blog__draft_post from "blog", sent as your message:
+  user: Draft a blog post about: why MCP prompts are user-controlled Write it in a brief tone. Give it a short, ...
+  -> blog__create_post {"content":"...","tags":["MCP","user-control","prompting"],"title":"Why MCP Prompts Are User‑Controlled"}
+  <- blog__create_post: { "id": "ad3a481b-...", ... }
+agent> Title: **Why MCP Prompts Are User‑Controlled** ...
+```
+
+Problems are printed as one line and the chat carries on: `"blog" has no resource blog://posts/nope: Post nope not found` (the server's `-32602` resource-not-found error), `No connected server offers resources.`, `"blog" could not give the prompt blog__draft_post: Invalid arguments for prompt draft_post: topic: ...` (the server rejected the arguments), `Unknown command /bogus. Type /help for the list.`
+
+The parsing is in `src/commands.ts` (no I/O), the commands in `src/host-commands.ts`, and the MCP calls and routing in `McpConnections` (`src/mcp.ts`).
 
 ## Two places the MCP client can live
 

@@ -50,6 +50,9 @@ export function toFunctionTool(tool: Tool, name = tool.name): FunctionTool {
 // the model's token limits. A token is roughly four characters of English or
 // JSON, so chars/4 is a fair estimate; the real count depends on the model.
 export function definitionSize(tools: FunctionTool[]): { chars: number; approxTokens: number } {
-  const chars = tools.length === 0 ? 0 : JSON.stringify(tools).length;
-  return { chars, approxTokens: Math.ceil(chars / 4) };
+  return textSize(tools.length === 0 ? "" : JSON.stringify(tools));
+}
+
+export function textSize(text: string): { chars: number; approxTokens: number } {
+  return { chars: text.length, approxTokens: Math.ceil(text.length / 4) };
 }
