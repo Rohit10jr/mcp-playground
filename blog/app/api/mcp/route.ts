@@ -1,5 +1,6 @@
 import { createMcpHandler } from "mcp-handler";
 import { withOriginCheck } from "@/lib/mcp/origin";
+import { registerPostResources } from "@/lib/mcp/resources";
 import { registerPostTools } from "@/lib/mcp/tools";
 import { getStore } from "@/lib/storage";
 import packageJson from "@/package.json";
@@ -9,9 +10,14 @@ import packageJson from "@/package.json";
 // 2026-07-28 spec has no sessions, so nothing is kept between requests and the
 // posts live only in the store (the same one the REST API and web page use).
 // serverInfo is the name and version the server reports to clients.
-const mcpHandler = createMcpHandler((server) => registerPostTools(server, getStore()), {
-  serverInfo: { name: "blog", version: packageJson.version },
-});
+const mcpHandler = createMcpHandler(
+  (server) => {
+    const store = getStore();
+    registerPostTools(server, store);
+    registerPostResources(server, store);
+  },
+  { serverInfo: { name: "blog", version: packageJson.version } },
+);
 
 // Requests sent from a web page on another site are answered 403 before they
 // reach the MCP server (see lib/mcp/origin.ts). This is not authentication.
