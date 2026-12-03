@@ -12,13 +12,23 @@ describe("compact", () => {
 });
 
 describe("formatEvent", () => {
-  it("shows a tool call and its result in one line each", () => {
-    expect(formatEvent({ type: "tool_call", server: "blog", name: "get_post", args: { id: "p1" } }, false)).toEqual([
-      '  -> blog.get_post {"id":"p1"}',
-    ]);
+  it("shows a tool call and its result in one line each, under the prefixed name", () => {
+    const call = { type: "tool_call", server: "blog", name: "blog__get_post", tool: "get_post", args: { id: "p1" } } as const;
+    expect(formatEvent(call, false)).toEqual(['  -> blog__get_post {"id":"p1"}']);
     expect(
-      formatEvent({ type: "tool_result", server: "blog", name: "get_post", text: "Post not found", isError: true }, false),
-    ).toEqual(["  <- blog.get_post (tool error): Post not found"]);
+      formatEvent(
+        { type: "tool_result", server: "blog", name: "blog__get_post", tool: "get_post", text: "Post not found", isError: true },
+        false,
+      ),
+    ).toEqual(["  <- blog__get_post (tool error): Post not found"]);
+  });
+
+  it("shows the server's own tool name in the verbose MCP call", () => {
+    const call = { type: "tool_call", server: "blog", name: "blog__get_post", tool: "get_post", args: { id: "p1" } } as const;
+    expect(formatEvent(call, true).slice(0, 2)).toEqual([
+      "--- MCP tools/call to blog ---",
+      JSON.stringify({ name: "get_post", arguments: { id: "p1" } }, null, 2),
+    ]);
   });
 
   it("shows LLM traffic only in verbose mode", () => {

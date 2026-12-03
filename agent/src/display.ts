@@ -18,16 +18,17 @@ export function describeServers(mcp: McpConnections): string[] {
 }
 
 export function describeTools(mcp: McpConnections): string[] {
-  const width = Math.max(0, ...mcp.tools.map(({ tool }) => tool.name.length));
-  return mcp.tools.map(({ server, tool }) => {
+  const width = Math.max(0, ...mcp.tools.map(({ name }) => name.length));
+  return mcp.tools.map(({ name, tool }) => {
     const policy = needsConfirmation(tool.annotations) ? "asks for confirmation" : "runs without asking";
-    return `  ${tool.name.padEnd(width)}  ${server}  ${policy}`;
+    return `  ${name.padEnd(width)}  ${policy}`;
   });
 }
 
 // Lines to print for one loop event. The compact lines always show what the
-// host does on the model's behalf; verbose mode adds the raw JSON exchanged
-// with the LLM and with the MCP server.
+// host does on the model's behalf, under the name the model used; verbose
+// mode adds the raw JSON exchanged with the LLM and with the MCP server,
+// where the server's own tool name appears.
 export function formatEvent(event: LoopEvent, verbose: boolean): string[] {
   switch (event.type) {
     case "llm_request":
@@ -36,22 +37,20 @@ export function formatEvent(event: LoopEvent, verbose: boolean): string[] {
       return verbose ? [heading("reply from the LLM"), json(event.message)] : [];
     case "tool_call":
       return [
-        ...(verbose ? [heading(`MCP tools/call to ${event.server}`), json({ name: event.name, arguments: event.args })] : []),
-        `  -> ${event.server}.${event.name} ${JSON.stringify(event.args)}`,
+        ...(verbose ? [heading(`MCP tools/call to ${event.server}`), json({ name: event.tool, arguments: event.args })] : []),
+        `  -> ${event.name} ${JSON.stringify(event.args)}`,
       ];
     case "tool_result": {
       const label = event.isError ? " (tool error)" : "";
       return [
         ...(verbose ? [heading(`MCP result from ${event.server}`), event.text] : []),
-        `  <- ${event.server}.${event.name}${label}: ${compact(event.text)}`,
+        `  <- ${event.name}${label}: ${compact(event.text)}`,
       ];
     }
     case "tool_declined":
-      return [`  -- ${event.server}.${event.name} declined, not called`];
-    case "tool_failed": {
-      const name = event.server ? `${event.server}.${event.name}` : event.name;
-      return [`  !! ${name} failed: ${event.message}`];
-    }
+      return [`  -- ${event.name} declined, not called`];
+    case "tool_failed":
+      return [`  !! ${event.name} failed: ${event.message}`];
   }
 }
 

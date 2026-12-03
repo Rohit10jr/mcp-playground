@@ -6,19 +6,28 @@ import {
   type Transport,
 } from "@modelcontextprotocol/client";
 import type { ServerConfig } from "./config.ts";
+import { prefixedToolName } from "./tools.ts";
 
-export type ConnectedServer = {
-  config: ServerConfig;
-  client: Client;
-  tools: Tool[];
-};
-
+// A tool as the agent offers it: `name` is what the model sees and calls
+// (`blog__list_posts`), `tool` is the server's own definition, whose
+// `tool.name` (`list_posts`) is what goes into tools/call.
 export type RoutedTool = {
+  name: string;
   server: string;
   tool: Tool;
 };
 
+export type ConnectedServer = {
+  config: ServerConfig;
+  client: Client;
+  tools: RoutedTool[];
+};
+
 export type CreateTransport = (server: ServerConfig) => Transport;
+
+export type ConnectOptions = {
+  createTransport?: CreateTransport;
+};
 
 const clientInfo = { name: "mcp-playground-agent", version: "0.1.0" };
 
@@ -30,21 +39,16 @@ export class ServerConnectionError extends Error {}
 
 export class McpConnections {
   readonly servers: ConnectedServer[];
-  private readonly routes = new Map<string, { server: ConnectedServer; tool: Tool }>();
+  private readonly routes = new Map<string, { server: ConnectedServer; tool: RoutedTool }>();
 
   constructor(servers: ConnectedServer[]) {
     this.servers = servers;
-    // Tool names are only unique within one server. The LLM sees a single flat
-    // list of tools, so to route its call back to the right server each name
-    // must be unique across all of them; we refuse to start otherwise.
+    // Routing: the model calls `notion__search`; this map turns that back
+    // into "send tools/call `search` to the notion server".
     for (const server of servers) {
       for (const tool of server.tools) {
-        const existing = this.routes.get(tool.name);
-        if (existing) {
-          throw new ServerConnectionError(
-            `Tool name "${tool.name}" is offered by both "${existing.server.config.name}" and ` +
-              `"${server.config.name}". Tool names must be unique across servers.`,
-          );
+        if (this.routes.has(tool.name)) {
+          throw new ServerConnectionError(`Two servers produce the tool name "${tool.name}"; server names must differ.`);
         }
         this.routes.set(tool.name, { server, tool });
       }
@@ -52,23 +56,23 @@ export class McpConnections {
   }
 
   get tools(): RoutedTool[] {
-    return [...this.routes.values()].map(({ server, tool }) => ({ server: server.config.name, tool }));
+    return [...this.routes.values()].map(({ tool }) => tool);
   }
 
   find(name: string): RoutedTool | undefined {
-    const route = this.routes.get(name);
-    return route && { server: route.server.config.name, tool: route.tool };
+    return this.routes.get(name)?.tool;
   }
 
-  // Sends tools/call to the server that owns the tool. A failure the tool
-  // itself reports comes back as a normal result with `isError: true`; only
-  // protocol or transport failures (unknown tool, server down, timeout) throw.
+  // Sends tools/call, with the server's own tool name, to the server that
+  // owns the tool. A failure the tool itself reports comes back as a normal
+  // result with `isError: true`; only protocol or transport failures
+  // (unknown tool, server down, timeout) throw.
   async callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const route = this.routes.get(name);
     if (!route) {
       throw new Error(`No connected server offers a tool named "${name}".`);
     }
-    return route.server.client.callTool({ name, arguments: args });
+    return route.server.client.callTool({ name: route.tool.tool.name, arguments: args });
   }
 
   async close(): Promise<void> {
@@ -76,14 +80,13 @@ export class McpConnections {
   }
 }
 
-export async function connectServers(
-  configs: ServerConfig[],
-  createTransport: CreateTransport = httpTransport,
-): Promise<McpConnections> {
+export async function connectServers(configs: ServerConfig[], options: ConnectOptions = {}): Promise<McpConnections> {
+  const createTransport = options.createTransport ?? httpTransport;
   const servers: ConnectedServer[] = [];
   try {
     for (const config of configs) {
-      servers.push(await connectServer(config, createTransport));
+      const client = await openClient(config, () => createTransport(config));
+      servers.push(await listServerTools(config, client));
     }
     return new McpConnections(servers);
   } catch (error) {
@@ -92,7 +95,7 @@ export async function connectServers(
   }
 }
 
-async function connectServer(config: ServerConfig, createTransport: CreateTransport): Promise<ConnectedServer> {
+async function openClient(config: ServerConfig, createTransport: () => Transport): Promise<Client> {
   // `mode: "auto"` first probes the server with `server/discover` and speaks
   // the 2026-07-28 revision (no initialize handshake, no session) when the
   // server offers it, as the blog does. A server that only knows the 2025
@@ -100,7 +103,8 @@ async function connectServer(config: ServerConfig, createTransport: CreateTransp
   // option the SDK always uses the 2025 handshake.
   const client = new Client(clientInfo, { versionNegotiation: { mode: "auto" } });
   try {
-    await client.connect(createTransport(config));
+    await client.connect(createTransport());
+    return client;
   } catch (error) {
     await client.close().catch(() => {});
     const hint = config.hint ? ` ${config.hint}` : "";
@@ -108,18 +112,37 @@ async function connectServer(config: ServerConfig, createTransport: CreateTransp
       `Could not connect to the MCP server "${config.name}" at ${config.url}: ${errorMessage(error).replace(/\.$/, "")}.${hint}`,
     );
   }
+}
 
+async function listServerTools(config: ServerConfig, client: Client): Promise<ConnectedServer> {
   try {
     // Tool discovery. Called without a cursor, listTools() follows the
     // server's `nextCursor` pages itself and returns the full list.
     const { tools } = await client.listTools();
-    return { config, client, tools };
+    return { config, client, tools: nameTools(config.name, tools) };
   } catch (error) {
     await client.close().catch(() => {});
-    throw new ServerConnectionError(
-      `Connected to "${config.name}" but could not list its tools: ${errorMessage(error)}`,
-    );
+    throw new ServerConnectionError(`Connected to "${config.name}" but could not use its tools: ${errorMessage(error)}`);
   }
+}
+
+// Gives each tool its prefixed name. Within one server two names can still
+// end up equal after sanitizing or cutting to Groq's length limit; then the
+// model could not tell them apart, so the server is refused with the reason.
+export function nameTools(server: string, tools: Tool[]): RoutedTool[] {
+  const byName = new Map<string, RoutedTool>();
+  for (const tool of tools) {
+    const name = prefixedToolName(server, tool.name);
+    const existing = byName.get(name);
+    if (existing) {
+      throw new ServerConnectionError(
+        `The tools "${existing.tool.name}" and "${tool.name}" of "${server}" both become "${name}" for the model. ` +
+          "Leave one of them out with the server's tool allow-list.",
+      );
+    }
+    byName.set(name, { name, server, tool });
+  }
+  return [...byName.values()];
 }
 
 export function errorMessage(error: unknown): string {

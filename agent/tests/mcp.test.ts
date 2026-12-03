@@ -1,5 +1,14 @@
+import type { Tool } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { connectServers, errorMessage, McpConnections, resultText, ServerConnectionError } from "../src/mcp.ts";
+import type { ServerConfig } from "../src/config.ts";
+import {
+  connectServers,
+  errorMessage,
+  McpConnections,
+  nameTools,
+  resultText,
+  ServerConnectionError,
+} from "../src/mcp.ts";
 import { createPostsServer, inProcessServers } from "./test-server.ts";
 
 let connections: McpConnections | undefined;
@@ -9,52 +18,83 @@ afterEach(async () => {
   connections = undefined;
 });
 
-describe("connectServers", () => {
-  it("connects, negotiates the 2026-07-28 revision and lists the tools", async () => {
-    const { configs, createTransport } = inProcessServers({ blog: () => createPostsServer([]) });
-    connections = await connectServers(configs, createTransport);
+const tool = (name: string): Tool => ({ name, inputSchema: { type: "object" } });
 
-    expect(connections.tools.map(({ server, tool }) => `${server}.${tool.name}`)).toEqual([
-      "blog.list_posts",
-      "blog.delete_post",
+describe("connectServers", () => {
+  it("connects, negotiates the 2026-07-28 revision and lists the tools under prefixed names", async () => {
+    const { configs, createTransport } = inProcessServers({ blog: () => createPostsServer([]) });
+    connections = await connectServers(configs, { createTransport });
+
+    expect(connections.tools.map(({ name, server, tool }) => `${name} -> ${server}.${tool.name}`)).toEqual([
+      "blog__list_posts -> blog.list_posts",
+      "blog__delete_post -> blog.delete_post",
     ]);
     const { client } = connections.servers[0];
     expect(client.getProtocolEra()).toBe("modern");
     expect(client.getNegotiatedProtocolVersion()).toBe("2026-07-28");
   });
 
-  it("routes a tool call to the server that owns the tool", async () => {
+  it("routes a prefixed tool name to the server that owns the tool", async () => {
     const { configs, createTransport } = inProcessServers({
       blog: () => createPostsServer([{ id: "1", title: "Hello" }]),
     });
-    connections = await connectServers(configs, createTransport);
+    connections = await connectServers(configs, { createTransport });
 
-    expect(connections.find("list_posts")?.server).toBe("blog");
-    const result = await connections.callTool("list_posts", {});
+    expect(connections.find("blog__list_posts")?.server).toBe("blog");
+    expect(connections.find("list_posts")).toBeUndefined();
+    const result = await connections.callTool("blog__list_posts", {});
     expect(resultText(result)).toBe('[{"id":"1","title":"Hello"}]');
   });
 
-  it("rejects two servers that expose the same tool name", async () => {
+  it("keeps two servers with the same tool name apart and routes each call to its own server", async () => {
     const { configs, createTransport } = inProcessServers({
-      blog: () => createPostsServer([]),
-      other: () => createPostsServer([], "other"),
+      blog: () => createPostsServer([{ id: "b1", title: "On the blog" }]),
+      other: () => createPostsServer([{ id: "o1", title: "On the other one" }], "other"),
     });
+    connections = await connectServers(configs, { createTransport });
 
-    await expect(connectServers(configs, createTransport)).rejects.toThrow(
-      'Tool name "list_posts" is offered by both "blog" and "other"',
-    );
+    expect(connections.tools.map(({ name }) => name)).toEqual([
+      "blog__list_posts",
+      "blog__delete_post",
+      "other__list_posts",
+      "other__delete_post",
+    ]);
+    expect(resultText(await connections.callTool("blog__list_posts", {}))).toContain("On the blog");
+    expect(resultText(await connections.callTool("other__list_posts", {}))).toContain("On the other one");
   });
 
   it("explains how to fix an unreachable server", async () => {
-    const configs = [{ name: "blog", url: "http://blog.test/mcp", hint: "Is the blog running?" }];
-    const error = await connectServers(configs, () => {
-      throw new Error("connect ECONNREFUSED");
+    const configs: ServerConfig[] = [{ name: "blog", url: "http://blog.test/mcp", auth: "none", hint: "Is the blog running?" }];
+    const error = await connectServers(configs, {
+      createTransport: () => {
+        throw new Error("connect ECONNREFUSED");
+      },
     }).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(ServerConnectionError);
     expect((error as Error).message).toBe(
       'Could not connect to the MCP server "blog" at http://blog.test/mcp: connect ECONNREFUSED. Is the blog running?',
     );
+  });
+});
+
+describe("nameTools", () => {
+  it("prefixes every tool with its server", () => {
+    expect(nameTools("notion", [tool("search"), tool("fetch")]).map(({ name }) => name)).toEqual([
+      "notion__search",
+      "notion__fetch",
+    ]);
+  });
+
+  it("refuses two tools that end up with the same name", () => {
+    expect(() => nameTools("notion", [tool("get.page"), tool("get_page")])).toThrow(
+      'The tools "get.page" and "get_page" of "notion" both become "notion__get_page" for the model.',
+    );
+  });
+
+  it("refuses two long tools that are equal after cutting to 64 characters", () => {
+    const long = "x".repeat(70);
+    expect(() => nameTools("notion", [tool(`${long}_a`), tool(`${long}_b`)])).toThrow(ServerConnectionError);
   });
 });
 

@@ -93,7 +93,7 @@ async function oneShot(prompt: string, base: Omit<LoopDeps, "confirm">, yes: boo
   };
 
   try {
-    const answer = await runTurn(newConversation(), prompt, { ...base, confirm });
+    const answer = await runTurn(newConversation(serverNames(base.mcp)), prompt, { ...base, confirm });
     console.log(`agent> ${answer}`);
     return 0;
   } catch (error) {
@@ -111,7 +111,7 @@ async function chat(base: Omit<LoopDeps, "confirm">, mcp: McpConnections): Promi
   // Resolves to null once the user presses Ctrl+D or Ctrl+C.
   const ask = (question: string) => Promise.race([rl.question(question).catch(() => null), closed]);
   const confirm: AskUser = async (question) => isYes((await ask(question)) ?? "");
-  const history = newConversation();
+  const history = newConversation(serverNames(mcp));
 
   console.log("Type a message, /tools to list the tools, /exit to quit.");
   for (;;) {
@@ -136,6 +136,10 @@ async function chat(base: Omit<LoopDeps, "confirm">, mcp: McpConnections): Promi
   }
   rl.close();
   console.log();
+}
+
+function serverNames(mcp: McpConnections): string[] {
+  return mcp.servers.map(({ config }) => config.name);
 }
 
 process.exitCode = await main().catch((error: unknown) => {
