@@ -1,22 +1,18 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createServer, type ServerResponse } from "node:http";
-import {
-  OAuthError,
-  type FetchLike,
-  type OAuthClientInformationContext,
-  type OAuthClientMetadata,
-  type OAuthClientProvider,
-  type OAuthDiscoveryState,
-  type StoredOAuthClientInformation,
-  type StoredOAuthTokens,
-  type StreamableHTTPClientTransport,
+import type {
+  FetchLike,
+  OAuthClientInformationContext,
+  OAuthClientMetadata,
+  OAuthClientProvider,
+  OAuthDiscoveryState,
+  StoredOAuthClientInformation,
+  StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 import type { LoginStore } from "./login-store.ts";
 
 // How OAuth fits into MCP, in the order things happen for a server like
-// Notion's (the SDK does the protocol steps; this file supplies storage, the
-// browser step and the local callback):
+// Notion's (the SDK does the protocol steps; this file supplies storage and
+// the provider; the host supplies the browser step and the callback):
 //
 //  1. The agent sends an MCP request without a token. The server answers 401
 //     with `WWW-Authenticate: Bearer resource_metadata="..."`: "you need a
@@ -32,12 +28,15 @@ import type { LoginStore } from "./login-store.ts";
 //     builds the /authorize URL (with `resource`, RFC 8707, so the token is
 //     only valid for this MCP server) and calls redirectToAuthorization.
 //     connect() then fails with UnauthorizedError: a person has to log in.
-//  5. The browser step (logInWithBrowser): we listen on 127.0.0.1, print the
-//     URL, try to open it, and wait for the browser to come back to
-//     /callback with `code` and `state`.
-//  6. Token exchange. transport.finishAuth() checks the `iss` parameter,
-//     sends the code plus the PKCE verifier to /token and hands the tokens
-//     to saveTokens.
+//  5. The browser step. The terminal agent (oauth-terminal.ts) listens on
+//     127.0.0.1, prints the URL and waits for the browser to come back to
+//     /callback with `code` and `state`. The web agent sends the browser to
+//     the URL and gets it back on its own /api/oauth/callback route, in
+//     another request, so it keeps the pending login (pendingLogin()) until
+//     then.
+//  6. Token exchange. finishAuth() checks the `iss` parameter, sends the
+//     code plus the PKCE verifier to /token and hands the tokens to
+//     saveTokens.
 //  7. The agent connects again; every request now carries
 //     `Authorization: Bearer <access token>`.
 //
@@ -46,53 +45,80 @@ import type { LoginStore } from "./login-store.ts";
 // the SDK then trades the refresh token for a new access token and retries.
 // If the refresh token is rejected too, it falls back to step 4.
 
-export type LoginOptions = {
-  callbackPort: number;
-  timeoutMs: number;
-  // Best effort only; printing the URL is the reliable path.
-  openBrowser: (url: URL) => void | Promise<void>;
-  log: (line: string) => void;
-};
-
 export class OAuthLoginError extends Error {}
 
-export class AgentOAuthProvider implements OAuthClientProvider {
+// What a login in progress needs between step 4 and step 6. The terminal
+// agent keeps it in memory for those few minutes; the web agent has to carry
+// it from the request that started the login to the callback request.
+export type PendingLogin = {
+  state: string;
+  codeVerifier: string;
+  discovery?: OAuthDiscoveryState;
+};
+
+// Thrown when a server needs a person to log in and the host cannot do that
+// right now (the web agent while answering a chat message). Carries what is
+// needed to start the login, when the SDK got that far.
+export class LoginRequiredError extends Error {
+  readonly server: string;
+  readonly authorizationUrl: URL | undefined;
+  readonly pending: PendingLogin | undefined;
+
+  constructor(server: string, authorizationUrl?: URL, pending?: PendingLogin) {
+    super(`"${server}" needs you to log in.`);
+    this.server = server;
+    this.authorizationUrl = authorizationUrl;
+    this.pending = pending;
+  }
+}
+
+export type OAuthProviderOptions = {
+  // Where the authorization server sends the browser back after the login.
+  redirectUrl: string;
+  // What we tell the authorization server about ourselves when we register.
+  clientMetadata: OAuthClientMetadata;
+  // A client_id created by hand at the authorization server.
+  preRegisteredClientId?: string;
+  // A login started earlier (in another request), to finish now.
+  pending?: PendingLogin;
+  // false: never register a client or start a login, only use what is
+  // stored. The web agent's chat and status checks run this way, so that
+  // looking at a server does not register a client with it; only the
+  // "Connect" button does.
+  interactive?: boolean;
+};
+
+// The OAuthClientProvider the SDK asks for everything it needs to store or
+// decide. Shared by the terminal agent and the web agent; only the login
+// store, the redirect URL and the client metadata differ.
+export class McpOAuthProvider implements OAuthClientProvider {
   readonly redirectUrl: string;
   readonly clientMetadata: OAuthClientMetadata;
+  // Set when the server needs a login and `interactive` is false.
+  loginRequired = false;
   private readonly store: LoginStore;
   private readonly preRegisteredClientId: string | undefined;
+  private readonly interactive: boolean;
   private verifier: string | undefined;
   private discovery: OAuthDiscoveryState | undefined;
   private sentState: string | undefined;
   private authorizationUrl: URL | undefined;
 
-  constructor(store: LoginStore, callbackPort: number, preRegisteredClientId?: string) {
+  constructor(store: LoginStore, options: OAuthProviderOptions) {
     this.store = store;
-    this.preRegisteredClientId = preRegisteredClientId;
-    // Where the browser is sent after the login. A command-line program has
-    // no public web address, so it listens on the loopback interface for a
-    // moment; the OAuth rules for native apps (RFC 8252) allow exactly this,
-    // and nothing outside this computer can reach it. 127.0.0.1 rather than
-    // "localhost" so it cannot resolve to another interface.
-    this.redirectUrl = `http://127.0.0.1:${callbackPort}/callback`;
-    // What we tell the authorization server about ourselves when we register.
-    // A public client: a program on someone's laptop cannot keep a secret, so
-    // it gets no client_secret (token_endpoint_auth_method "none") and PKCE
-    // protects the code instead.
-    this.clientMetadata = {
-      client_name: "mcp-playground agent",
-      redirect_uris: [this.redirectUrl],
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      token_endpoint_auth_method: "none",
-      application_type: "native",
-    };
+    this.redirectUrl = options.redirectUrl;
+    this.clientMetadata = options.clientMetadata;
+    this.preRegisteredClientId = options.preRegisteredClientId;
+    this.interactive = options.interactive ?? true;
+    this.sentState = options.pending?.state;
+    this.verifier = options.pending?.codeVerifier;
+    this.discovery = options.pending?.discovery;
   }
 
   // `state` is a random value sent with the login and expected back on the
   // callback. A callback with any other value was not started by this agent
   // (for example a forged link), so it is refused. The SDK does not check it;
-  // the callback listener does.
+  // the host's callback handler does.
   state(): string {
     this.sentState = randomBytes(16).toString("base64url");
     return this.sentState;
@@ -102,14 +128,35 @@ export class AgentOAuthProvider implements OAuthClientProvider {
     return this.sentState;
   }
 
+  // Everything the callback needs to finish this login, once the SDK has
+  // built the authorization URL.
+  pendingLogin(): PendingLogin | undefined {
+    if (!this.sentState || !this.verifier) {
+      return undefined;
+    }
+    return { state: this.sentState, codeVerifier: this.verifier, ...(this.discovery ? { discovery: this.discovery } : {}) };
+  }
+
   clientInformation(ctx?: OAuthClientInformationContext): StoredOAuthClientInformation | undefined {
+    const info = this.registeredClient(ctx);
+    if (!info && !this.interactive) {
+      // Without client information the SDK would register now (step 3).
+      // Stop here instead: the host reports "needs login".
+      this.loginRequired = true;
+      throw new OAuthLoginError("A login is needed before this server can be used.");
+    }
+    return info;
+  }
+
+  private registeredClient(ctx?: OAuthClientInformationContext): StoredOAuthClientInformation | undefined {
     const info = this.store.read().clientInformation;
     if (this.preRegisteredClientId) {
       return this.preRegistered(info, ctx);
     }
-    // A registration made for another callback port cannot be used: the
-    // authorization server only redirects to the URIs registered with it.
-    // Returning nothing makes the SDK register again.
+    // A registration made for another redirect URL (another callback port,
+    // another web address) cannot be used: the authorization server only
+    // redirects to the URIs registered with it. Returning nothing makes the
+    // SDK register again.
     if (info && "redirect_uris" in info && !info.redirect_uris.includes(this.redirectUrl)) {
       return undefined;
     }
@@ -139,7 +186,7 @@ export class AgentOAuthProvider implements OAuthClientProvider {
     if (ctx && stored.issuer && stored.issuer.replace(/\/$/, "") !== ctx.issuer.replace(/\/$/, "")) {
       throw new OAuthLoginError(
         `The client_id ${clientId} was used with the authorization server ${stored.issuer}, but the server now names ${ctx.issuer}. ` +
-          "Create a client_id there, or run the agent with --logout to forget the old one.",
+          "Create a client_id there, or log out to forget the old one (--logout in the terminal agent, Disconnect in the web agent).",
       );
     }
     return stored;
@@ -157,7 +204,7 @@ export class AgentOAuthProvider implements OAuthClientProvider {
     this.store.update({ tokens });
   }
 
-  // The SDK calls this instead of opening a browser itself; the agent picks
+  // The SDK calls this instead of opening a browser itself; the host picks
   // the URL up after connect() fails (takeAuthorizationUrl).
   redirectToAuthorization(authorizationUrl: URL): void {
     this.authorizationUrl = authorizationUrl;
@@ -172,7 +219,7 @@ export class AgentOAuthProvider implements OAuthClientProvider {
   // PKCE (S256): the SDK makes a random verifier and sends only its SHA-256
   // hash (code_challenge) in the browser URL. At /token it sends the
   // verifier itself. Someone who intercepts the code on its way back cannot
-  // use it without the verifier, which never left this process.
+  // use it without the verifier, which never reaches the browser.
   saveCodeVerifier(codeVerifier: string): void {
     this.verifier = codeVerifier;
   }
@@ -215,133 +262,29 @@ export class AgentOAuthProvider implements OAuthClientProvider {
   }
 }
 
-// Step 5 and 6: the person logs in in the browser, the browser comes back to
-// our local listener, and the code is exchanged for tokens.
-export async function logInWithBrowser(
-  serverName: string,
-  provider: AgentOAuthProvider,
-  transport: StreamableHTTPClientTransport,
-  authorizationUrl: URL,
-  options: LoginOptions,
-): Promise<void> {
-  const state = provider.expectedState;
-  if (!state) {
-    throw new OAuthLoginError("The authorization URL has no state; refusing to continue.");
-  }
-  // Listen first, so the browser cannot come back before anyone is there.
-  const { answer } = await listenForCallback(options.callbackPort, state, options.timeoutMs);
-
-  options.log(`"${serverName}" needs you to log in. Open this URL in your browser and allow access:`);
-  options.log("");
-  options.log(`  ${authorizationUrl.href}`);
-  options.log("");
-  options.log(`Waiting up to ${Math.round(options.timeoutMs / 1000)} s for the browser to come back to ${provider.redirectUrl} ...`);
-  Promise.resolve()
-    .then(() => options.openBrowser(authorizationUrl))
-    .catch(() => {});
-
-  const params = await answer;
-  try {
-    // finishAuth reads `code` (or `error`) and `iss` from the callback,
-    // checks `iss` against the authorization server found by discovery, and
-    // exchanges the code at /token with the PKCE verifier.
-    await transport.finishAuth(params);
-  } catch (error) {
-    if (error instanceof OAuthError && error.code === "access_denied") {
-      throw new OAuthLoginError(`Access was denied in the browser (access_denied), so the agent is not logged in to "${serverName}".`);
-    }
-    throw error;
-  }
-  options.log(`Logged in to "${serverName}".`);
-}
-
-// A one-shot web server on 127.0.0.1 that waits for the browser's redirect
-// to /callback?code=...&state=... (or ?error=...), answers with a small page
-// and shuts down. Resolves to the callback's query parameters.
-export async function listenForCallback(
-  port: number,
-  expectedState: string,
-  timeoutMs: number,
-): Promise<{ answer: Promise<URLSearchParams> }> {
-  let resolveAnswer!: (params: URLSearchParams) => void;
-  let rejectAnswer!: (error: Error) => void;
-  const answer = new Promise<URLSearchParams>((resolve, reject) => {
-    resolveAnswer = resolve;
-    rejectAnswer = reject;
-  });
-  answer.catch(() => {});
-
-  const server = createServer((request, response) => {
-    const url = new URL(request.url ?? "/", `http://127.0.0.1:${port}`);
-    if (url.pathname !== "/callback") {
-      response.writeHead(404).end("Not found");
-      return;
-    }
-    if (url.searchParams.get("state") !== expectedState) {
-      sendPage(response, 400, "This answer does not belong to the login the agent started. Go back to the terminal.");
-      finish(
-        new OAuthLoginError(
-          "The browser came back with a different `state` than the agent sent, so the answer was refused. Start the agent again to retry.",
-        ),
-      );
-      return;
-    }
-    const done = url.searchParams.has("error") ? "The login was not completed." : "Logged in.";
-    sendPage(response, 200, `${done} You can close this tab and go back to the terminal.`);
-    finish(url.searchParams);
-  });
-
-  const timer = setTimeout(() => {
-    finish(
-      new OAuthLoginError(
-        `No answer from the browser within ${Math.round(timeoutMs / 1000)} s. Start the agent again to retry (OAUTH_TIMEOUT_SECONDS changes the wait).`,
-      ),
-    );
-  }, timeoutMs);
-
-  function finish(result: URLSearchParams | Error): void {
-    clearTimeout(timer);
-    server.close();
-    server.closeIdleConnections();
-    if (result instanceof Error) {
-      rejectAnswer(result);
-    } else {
-      resolveAnswer(result);
-    }
-  }
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(port, "127.0.0.1", () => resolve());
+// The terminal agent's provider. A command-line program has no public web
+// address, so it listens on the loopback interface for a moment; the OAuth
+// rules for native apps (RFC 8252) allow exactly this, and nothing outside
+// this computer can reach it. 127.0.0.1 rather than "localhost" so it cannot
+// resolve to another interface. A public client: a program on someone's
+// laptop cannot keep a secret, so it gets no client_secret
+// (token_endpoint_auth_method "none") and PKCE protects the code instead.
+export class AgentOAuthProvider extends McpOAuthProvider {
+  constructor(store: LoginStore, callbackPort: number, preRegisteredClientId?: string) {
+    const redirectUrl = `http://127.0.0.1:${callbackPort}/callback`;
+    super(store, {
+      redirectUrl,
+      preRegisteredClientId,
+      clientMetadata: {
+        client_name: "mcp-playground agent",
+        redirect_uris: [redirectUrl],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+        application_type: "native",
+      },
     });
-  } catch (error) {
-    clearTimeout(timer);
-    const code = (error as NodeJS.ErrnoException).code ?? String(error);
-    throw new OAuthLoginError(
-      `Could not listen on 127.0.0.1:${port} for the login callback (${code}). Set OAUTH_CALLBACK_PORT to a free port.`,
-    );
   }
-  // Wrapped in an object: an async function returning a bare promise would
-  // wait for it.
-  return { answer };
-}
-
-function sendPage(response: ServerResponse, status: number, message: string): void {
-  response.writeHead(status, { "content-type": "text/html; charset=utf-8", connection: "close" });
-  response.end(`<!doctype html><title>mcp-playground agent</title><p>${message}</p>`);
-}
-
-export function openInBrowser(url: URL): void {
-  const [command, args] =
-    process.platform === "darwin"
-      ? ["open", [url.href]]
-      : process.platform === "win32"
-        ? ["rundll32", ["url.dll,FileProtocolHandler", url.href]]
-        : ["xdg-open", [url.href]];
-  const child = spawn(command, args, { stdio: "ignore", detached: true });
-  child.on("error", () => {});
-  child.unref();
 }
 
 // Values that must never reach the terminal: anyone who sees them can act as

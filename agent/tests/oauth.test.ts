@@ -8,6 +8,7 @@ import type { ServerConfig } from "../src/config.ts";
 import { connectServers, McpConnections, resultText, type ConnectOptions } from "../src/mcp.ts";
 import { loggingFetch, redact, redactBody } from "../src/oauth.ts";
 import { deleteAllLogins, type StoredLogin } from "../src/token-store.ts";
+import { terminalOAuth } from "../src/oauth-terminal.ts";
 import { createOAuthServer } from "./oauth-server.ts";
 import { createPostsServer, inProcessServers } from "./test-server.ts";
 
@@ -49,7 +50,7 @@ async function start(server: FakeServer, options: { timeoutMs?: number; browser?
         ...(authProvider ? { authProvider } : {}),
         fetch: options.fetch ?? server.fetch,
       }),
-    oauth: {
+    oauth: terminalOAuth({
       tokensDir,
       callbackPort: port,
       timeoutMs: options.timeoutMs ?? 5000,
@@ -58,7 +59,7 @@ async function start(server: FakeServer, options: { timeoutMs?: number; browser?
         return options.browser === false ? undefined : server.browser(url);
       },
       log: (line) => logs.push(line),
-    },
+    }),
   };
   connections = await connectServers([config], connectOptions);
   return { visits, logs };
@@ -205,7 +206,7 @@ describe("OAuth login", () => {
         config.name === "blog"
           ? blog.createTransport(config)
           : new StreamableHTTPClientTransport(new URL(config.url), { authProvider, fetch: server.fetch }),
-      oauth: { tokensDir, callbackPort: port, timeoutMs: 100, openBrowser: () => {}, log: () => {} },
+      oauth: terminalOAuth({ tokensDir, callbackPort: port, timeoutMs: 100, openBrowser: () => {}, log: () => {} }),
     });
 
     expect(connections.servers.map(({ config }) => config.name)).toEqual(["blog"]);

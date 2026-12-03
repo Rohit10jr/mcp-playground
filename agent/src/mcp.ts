@@ -13,9 +13,8 @@ import {
   type ResourceTemplateType,
   type Tool,
 } from "@modelcontextprotocol/client";
-import type { OAuthSettings, ServerConfig } from "./config.ts";
-import { AgentOAuthProvider, logInWithBrowser, type LoginOptions } from "./oauth.ts";
-import { TokenStore } from "./token-store.ts";
+import type { ServerConfig } from "./config.ts";
+import { LoginRequiredError, type McpOAuthProvider } from "./oauth.ts";
 import { prefixedToolName } from "./tools.ts";
 
 // A tool as the agent offers it: `name` is what the model sees and calls
@@ -39,7 +38,8 @@ export type ConnectedServer = {
   loggedIn?: boolean;
 };
 
-export type ServerFailure = { name: string; message: string };
+// `loginRequired`: the server needs a login the host could not do now.
+export type ServerFailure = { name: string; message: string; loginRequired?: boolean };
 
 // A prompt as the user names it in /prompt: `name` is `blog__draft_post`,
 // `prompt.name` (`draft_post`) is what goes into prompts/get.
@@ -63,10 +63,25 @@ export class CommandError extends Error {}
 
 export type CreateTransport = (server: ServerConfig, authProvider?: OAuthClientProvider) => StreamableHTTPClientTransport;
 
+// How the host does OAuth. The protocol steps are the SDK's and the same
+// everywhere; what differs between hosts is where logins are stored
+// (`provider`) and how a person logs in (`login`): the terminal agent opens
+// the browser and waits on a local port (oauth-terminal.ts), the web agent
+// cannot wait inside a request and throws LoginRequiredError instead.
+export type OAuthHandler = {
+  provider(config: ServerConfig): McpOAuthProvider;
+  login(
+    config: ServerConfig,
+    provider: McpOAuthProvider,
+    transport: StreamableHTTPClientTransport,
+    authorizationUrl: URL | undefined,
+  ): Promise<void>;
+};
+
 export type ConnectOptions = {
   createTransport?: CreateTransport;
   // Needed when a server has `auth: "oauth"`.
-  oauth?: OAuthSettings & Omit<LoginOptions, "callbackPort" | "timeoutMs">;
+  oauth?: OAuthHandler;
 };
 
 const clientInfo = { name: "mcp-playground-agent", version: "0.1.0" };
@@ -231,7 +246,11 @@ export async function connectServers(configs: ServerConfig[], options: ConnectOp
     try {
       servers.push(await connectServer(config, options));
     } catch (error) {
-      failures.push({ name: config.name, message: errorMessage(error) });
+      failures.push({
+        name: config.name,
+        message: errorMessage(error),
+        ...(error instanceof LoginRequiredError ? { loginRequired: true } : {}),
+      });
     }
   }
   if (servers.length === 0) {
@@ -240,7 +259,9 @@ export async function connectServers(configs: ServerConfig[], options: ConnectOp
   return new McpConnections(servers, failures);
 }
 
-async function connectServer(config: ServerConfig, options: ConnectOptions): Promise<ConnectedServer> {
+// Connects to one server and lists its tools. Throws ServerConnectionError,
+// or LoginRequiredError when the host's login step cannot run now.
+export async function connectServer(config: ServerConfig, options: ConnectOptions): Promise<ConnectedServer> {
   const createTransport = options.createTransport ?? httpTransports();
   if (config.auth === "none") {
     return listServerTools(config, await openClient(config, () => createTransport(config)));
@@ -250,11 +271,7 @@ async function connectServer(config: ServerConfig, options: ConnectOptions): Pro
   if (!oauth) {
     throw new ServerConnectionError(`"${config.name}" needs OAuth, but no OAuth settings were given.`);
   }
-  const provider = new AgentOAuthProvider(
-    new TokenStore(oauth.tokensDir, config.name, config.url),
-    oauth.callbackPort,
-    config.oauthClientId,
-  );
+  const provider = oauth.provider(config);
   // With stored, valid tokens this first attempt simply succeeds.
   let transport: StreamableHTTPClientTransport | undefined;
   let client: Client;
@@ -262,15 +279,19 @@ async function connectServer(config: ServerConfig, options: ConnectOptions): Pro
     client = await openClient(config, () => (transport = createTransport(config, provider)));
   } catch (error) {
     // Only a 401 that the SDK could not settle with stored or refreshed
-    // tokens leaves an authorization URL behind: a person has to log in.
-    // Any other failure (server down, DNS) is reported as it is.
+    // tokens leaves an authorization URL behind (or, for a provider that
+    // may not start logins, the loginRequired flag): a person has to log
+    // in. Any other failure (server down, DNS) is reported as it is.
     const authorizationUrl = provider.takeAuthorizationUrl();
-    if (!authorizationUrl || !transport) {
+    if ((!authorizationUrl && !provider.loginRequired) || !transport) {
       throw error;
     }
     try {
-      await logInWithBrowser(config.name, provider, transport, authorizationUrl, oauth);
+      await oauth.login(config, provider, transport, authorizationUrl);
     } catch (loginError) {
+      if (loginError instanceof LoginRequiredError) {
+        throw loginError;
+      }
       throw new ServerConnectionError(`Could not log in to "${config.name}": ${errorMessage(loginError)}`);
     }
     // A started transport cannot be reused, so connect again on a fresh one.
