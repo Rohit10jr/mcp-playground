@@ -95,3 +95,30 @@ h1 {
   border-radius: 999px;
   padding: 0 0.625rem;
 }
+
+.post-content {
+  margin-top: 1.5rem;
+}
+
+.post-content img {
+  max-width: 100%;
+}
+
+.post-content pre {
+  background: var(--tag-bg);
+  border-radius: 6px;
+  overflow-x: auto;
+  padding: 0.75rem 1rem;
+}
+
+.post-content code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.post-content blockquote {
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+  margin: 0;
+  padding-left: 1rem;
+}
