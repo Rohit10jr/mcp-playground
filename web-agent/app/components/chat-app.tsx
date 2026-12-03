@@ -458,7 +458,7 @@ function ToolStep({ item, details }: { item: ToolItem; details: boolean }) {
         <code>{item.name}</code> <span className="muted">({STATUS_TEXT[item.status]})</span>
       </p>
       {item.summary && !details ? <p className="summary">{item.summary}</p> : null}
-      {details ? (
+      {details && item.status !== "declined" ? (
         <div className="details">
           <p className="label">Arguments sent with tools/call to {item.server}</p>
           <pre>{JSON.stringify(item.args, null, 2)}</pre>
