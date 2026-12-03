@@ -233,3 +233,36 @@ Use the **production** address (`https://<your-project>.vercel.app`) for Claude 
 
 **Anyone with the URL can change your posts.** There is no sign-in yet: anyone who finds the address can create, edit and delete posts through the REST API or MCP. Keep the URL to yourself and do not put anything in posts you would mind losing. To take the app offline, Vercel may offer a way to pause the project in its settings *(may differ)*; otherwise delete the project (and the Blob store) and import it again later.
 
+## Connect Claude
+
+Claude connects to the server from Anthropic's servers over the internet, so this needs the deployed production URL, not `localhost`. Steps from Claude's help page [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted) (custom connectors work on the Free, Pro, Max, Ultra, Team and Enterprise plans; on Free you can add one; on Team and Enterprise an Owner adds it for the organization):
+
+1. Go to [Connectors](https://claude.ai/customize/connectors), select **Add**, then **Add custom connector**.
+2. Enter a name (for example `My blog`) and the server URL `https://<your-project>.vercel.app/api/mcp`, then click **Continue**.
+3. For **Authentication**, choose **No sign-in** (the dialog may already show it as **Detected**). Leave **Advanced > Transport** as it is.
+4. Click **Add**.
+5. In a new chat, click **+** and check the connector is turned on for that chat.
+
+Then try, one at a time:
+
+- `List my blog posts.`
+- `Create a post titled "Notes on MCP" about what the Model Context Protocol is, tagged mcp.`
+- `Change the title of the post "Notes on MCP" to "What MCP is".`
+- `Delete the post "What MCP is".`
+
+What to look for:
+
+- Claude calls `list_posts`, `create_post`, `update_post` and `delete_post`, and shows the tool calls in the chat.
+- Claude asks for your permission before it runs a tool (the help page advises clicking **Always allow** only for servers you trust). You can also set each tool to **Blocked** on the connector's page.
+- After a create, refresh `https://<your-project>.vercel.app`: the post is there. After the delete, it is gone.
+
+Report back: whether the connector was added with **No sign-in**, whether each prompt worked, what the permission prompts looked like, and any error message.
+
+## Connect ChatGPT
+
+ChatGPT can use remote MCP servers through **developer mode**. OpenAI's developer-mode guide could not be read while writing this; what is below comes from search-result summaries of OpenAI's help center, so treat all of it as unconfirmed:
+
+- OpenAI's help center describes developer mode and full MCP connectors as available for ChatGPT Business and Enterprise/Edu on the web. Earlier it was a beta for Plus and Pro, and an OpenAI forum post says the explicit developer-mode switch was later removed. **It may not be available on your plan.**
+- For individual accounts the setting is described as **Settings > Apps > Advanced settings** *(may differ)*; there you would turn on developer mode and add an app/connector with the URL `https://<your-project>.vercel.app/api/mcp` and no authentication *(may differ)*.
+
+If you can add it, try the same prompts as for Claude and check that ChatGPT asks to confirm the write actions. Report back: your ChatGPT plan, whether you found developer mode or a way to add a custom MCP server (and the exact menu path), whether "no authentication" was offered, and what happened with each prompt.
