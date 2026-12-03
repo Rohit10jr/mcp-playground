@@ -42,6 +42,19 @@ describe("toFunctionTool", () => {
     expect(toFunctionTool(tool).function.parameters).toEqual({ type: "object", properties: {} });
   });
 
+  it("drops the $schema dialect marker", () => {
+    const tool: Tool = {
+      name: "create_post",
+      inputSchema: {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        properties: { title: { type: "string" } },
+      },
+    };
+
+    expect(toFunctionTool(tool).function.parameters).toEqual({ type: "object", properties: { title: { type: "string" } } });
+  });
+
   it("does not pass annotations to the model", () => {
     const tool: Tool = {
       name: "delete_post",
