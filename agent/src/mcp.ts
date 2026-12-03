@@ -23,6 +23,8 @@ export type ConnectedServer = {
   tools: RoutedTool[];
 };
 
+export type ServerFailure = { name: string; message: string };
+
 export type CreateTransport = (server: ServerConfig) => Transport;
 
 export type ConnectOptions = {
@@ -39,10 +41,13 @@ export class ServerConnectionError extends Error {}
 
 export class McpConnections {
   readonly servers: ConnectedServer[];
+  // Servers that were configured but could not be used, with the reason.
+  readonly failures: ServerFailure[];
   private readonly routes = new Map<string, { server: ConnectedServer; tool: RoutedTool }>();
 
-  constructor(servers: ConnectedServer[]) {
+  constructor(servers: ConnectedServer[], failures: ServerFailure[] = []) {
     this.servers = servers;
+    this.failures = failures;
     // Routing: the model calls `notion__search`; this map turns that back
     // into "send tools/call `search` to the notion server".
     for (const server of servers) {
@@ -80,19 +85,30 @@ export class McpConnections {
   }
 }
 
+// Connects to every configured server, one after another (a login may need
+// the person at the keyboard). A server that cannot be used is reported in
+// `failures` and skipped, so one server being down or a login being
+// cancelled does not stop the agent from working with the others. Only when
+// no server connects at all is that an error.
 export async function connectServers(configs: ServerConfig[], options: ConnectOptions = {}): Promise<McpConnections> {
-  const createTransport = options.createTransport ?? httpTransport;
   const servers: ConnectedServer[] = [];
-  try {
-    for (const config of configs) {
-      const client = await openClient(config, () => createTransport(config));
-      servers.push(await listServerTools(config, client));
+  const failures: ServerFailure[] = [];
+  for (const config of configs) {
+    try {
+      servers.push(await connectServer(config, options));
+    } catch (error) {
+      failures.push({ name: config.name, message: errorMessage(error) });
     }
-    return new McpConnections(servers);
-  } catch (error) {
-    await Promise.allSettled(servers.map(({ client }) => client.close()));
-    throw error;
   }
+  if (servers.length === 0) {
+    throw new ServerConnectionError(failures.map(({ message }) => message).join("\n") || "No MCP servers are configured.");
+  }
+  return new McpConnections(servers, failures);
+}
+
+async function connectServer(config: ServerConfig, options: ConnectOptions): Promise<ConnectedServer> {
+  const createTransport = options.createTransport ?? httpTransport;
+  return listServerTools(config, await openClient(config, () => createTransport(config)));
 }
 
 async function openClient(config: ServerConfig, createTransport: () => Transport): Promise<Client> {

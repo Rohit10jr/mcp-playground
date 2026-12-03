@@ -2,7 +2,7 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
 import { isYes, type AskUser } from "./confirm.ts";
-import { describeServers, describeTools, formatEvent } from "./display.ts";
+import { describeProblems, describeServers, describeTools, formatEvent } from "./display.ts";
 import { GroqLlm, LlmError } from "./llm.ts";
 import { newConversation, runTurn, type LoopDeps } from "./loop.ts";
 import { connectServers, errorMessage, type McpConnections } from "./mcp.ts";
@@ -59,6 +59,7 @@ async function main(): Promise<number> {
     console.log(`Model: ${config.model} (Groq)`);
     console.log("Connected MCP servers:");
     describeServers(mcp).forEach((line) => console.log(line));
+    describeProblems(mcp).forEach((line) => console.log(line));
     console.log("Tools:");
     describeTools(mcp).forEach((line) => console.log(line));
 

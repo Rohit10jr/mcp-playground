@@ -17,6 +17,11 @@ export function describeServers(mcp: McpConnections): string[] {
   });
 }
 
+// Servers that were skipped, shown at startup.
+export function describeProblems(mcp: McpConnections): string[] {
+  return mcp.failures.map(({ name, message }) => `Skipped "${name}": ${message}`);
+}
+
 export function describeTools(mcp: McpConnections): string[] {
   const width = Math.max(0, ...mcp.tools.map(({ name }) => name.length));
   return mcp.tools.map(({ name, tool }) => {

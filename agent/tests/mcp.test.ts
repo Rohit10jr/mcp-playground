@@ -1,4 +1,4 @@
-import type { Tool } from "@modelcontextprotocol/client";
+import { StreamableHTTPClientTransport, type Tool } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ServerConfig } from "../src/config.ts";
 import {
@@ -63,7 +63,29 @@ describe("connectServers", () => {
     expect(resultText(await connections.callTool("other__list_posts", {}))).toContain("On the other one");
   });
 
-  it("explains how to fix an unreachable server", async () => {
+  it("skips a server that is down and carries on with the others", async () => {
+    const posts = inProcessServers({ blog: () => createPostsServer([]) });
+    const down: ServerConfig = { name: "other", url: "http://other.test/mcp", auth: "none", hint: "Is it running?" };
+    connections = await connectServers([down, ...posts.configs], {
+      createTransport: (server) =>
+        server.name === "other"
+          ? new StreamableHTTPClientTransport(new URL(server.url), {
+              fetch: async () => {
+                throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 127.0.0.1:3999") });
+              },
+            })
+          : posts.createTransport(server),
+    });
+
+    expect(connections.servers.map(({ config }) => config.name)).toEqual(["blog"]);
+    expect(connections.failures).toHaveLength(1);
+    expect(connections.failures[0].name).toBe("other");
+    expect(connections.failures[0].message).toContain('Could not connect to the MCP server "other"');
+    expect(connections.failures[0].message).toContain("ECONNREFUSED");
+    expect(connections.failures[0].message).toContain("Is it running?");
+  });
+
+  it("fails when no server connects, explaining how to fix it", async () => {
     const configs: ServerConfig[] = [{ name: "blog", url: "http://blog.test/mcp", auth: "none", hint: "Is the blog running?" }];
     const error = await connectServers(configs, {
       createTransport: () => {
