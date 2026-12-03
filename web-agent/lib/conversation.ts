@@ -23,7 +23,11 @@ export const messageSchema = z.discriminatedUnion("role", [
   z.object({ role: z.literal("user"), content: z.string().max(MAX_CONTENT_CHARS) }),
   z.object({
     role: z.literal("assistant"),
-    content: z.string().max(MAX_CONTENT_CHARS).nullable(),
+    content: z
+      .string()
+      .max(MAX_CONTENT_CHARS)
+      .nullish()
+      .transform((content) => content ?? null),
     tool_calls: z.array(toolCall).min(1).max(32).optional(),
   }),
   z.object({ role: z.literal("tool"), tool_call_id: id, content: z.string().max(MAX_CONTENT_CHARS) }),

@@ -200,6 +200,21 @@ describe("POST /api/chat", () => {
   });
 });
 
+describe("conversation from the browser", () => {
+  it("accepts an assistant message without content (as JSON drops undefined)", async () => {
+    const list = call("blog__list_posts", {});
+    const history = [
+      { role: "user", content: "list" },
+      { role: "assistant", tool_calls: [list] },
+      { role: "tool", tool_call_id: list.id, content: "[]" },
+      { role: "assistant", content: "None." },
+    ];
+    const stream = await events(await chat({ history, message: "thanks" }, [answer("You're welcome.")]));
+    expect(llm.requests[0].messages[2]).toEqual({ role: "assistant", content: null, tool_calls: [list] });
+    expect(stream.at(-2)).toEqual({ type: "answer", text: "You're welcome." });
+  });
+});
+
 describe("POST /api/chat refusals", () => {
   it("answers 401 without the session cookie", async () => {
     const response = await chat({ history: [], message: "hi" }, [], { cookie: "" });

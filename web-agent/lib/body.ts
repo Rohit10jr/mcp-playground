@@ -13,5 +13,10 @@ export async function readJson<T>(request: Request, schema: z.ZodType<T>, maxByt
     return "The request body is not valid JSON.";
   }
   const parsed = schema.safeParse(value);
-  return parsed.success ? parsed.data : `The request is not valid: ${parsed.error.issues[0]?.message ?? "unknown problem"}`;
+  if (parsed.success) {
+    return parsed.data;
+  }
+  const issue = parsed.error.issues[0];
+  const where = issue?.path.length ? ` (at ${issue.path.join(".")})` : "";
+  return `The request is not valid: ${issue?.message ?? "unknown problem"}${where}`;
 }
