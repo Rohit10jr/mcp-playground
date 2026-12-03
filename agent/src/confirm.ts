@@ -19,8 +19,10 @@ export function needsConfirmation(annotations: ToolAnnotations | undefined): boo
   return annotations?.destructiveHint !== false;
 }
 
-export function confirmationQuestion(server: string, tool: string, args: unknown): string {
-  return `Allow ${server}.${tool} ${JSON.stringify(args)}? [y/N] `;
+// `name` is the prefixed name (`blog__delete_post`), so the question shows
+// which server the call goes to.
+export function confirmationQuestion(name: string, args: unknown): string {
+  return `Allow ${name} ${JSON.stringify(args)}? [y/N] `;
 }
 
 export function isYes(answer: string): boolean {

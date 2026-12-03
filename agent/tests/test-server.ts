@@ -51,7 +51,7 @@ export function inProcessServers(factories: Record<string, () => McpServer>): {
 } {
   const handlers = new Map(Object.entries(factories).map(([name, factory]) => [name, createMcpHandler(factory)]));
   return {
-    configs: [...handlers.keys()].map((name) => ({ name, url: `http://${name}.test/mcp` })),
+    configs: [...handlers.keys()].map((name) => ({ name, url: `http://${name}.test/mcp`, auth: "none" as const })),
     createTransport: (server) => {
       const handler = handlers.get(server.name)!;
       return new StreamableHTTPClientTransport(new URL(server.url), {

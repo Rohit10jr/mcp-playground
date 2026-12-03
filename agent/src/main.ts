@@ -2,10 +2,12 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
 import { isYes, type AskUser } from "./confirm.ts";
-import { describeServers, describeTools, formatEvent } from "./display.ts";
+import { describeProblems, describeServers, describeTools, formatEvent } from "./display.ts";
 import { GroqLlm, LlmError } from "./llm.ts";
 import { newConversation, runTurn, type LoopDeps } from "./loop.ts";
-import { connectServers, errorMessage, type McpConnections } from "./mcp.ts";
+import { connectServers, errorMessage, httpTransports, type McpConnections } from "./mcp.ts";
+import { loggingFetch, openInBrowser } from "./oauth.ts";
+import { deleteAllLogins } from "./token-store.ts";
 
 const USAGE = `Usage:
   npm start                         chat in the terminal
@@ -13,8 +15,10 @@ const USAGE = `Usage:
   npm start -- --prompt "..."       the same, as a flag
 
 Options:
-  --verbose   print every LLM request and reply and every MCP call in full
-  --yes       one-shot mode: approve tools that need confirmation`;
+  --verbose   print every LLM request and reply, every MCP call and every
+              HTTP request (tokens and codes shown as [redacted])
+  --yes       one-shot mode: approve tools that need confirmation
+  --logout    delete the stored OAuth logins (agent/.tokens/) and exit`;
 
 async function main(): Promise<number> {
   let parsed;
@@ -24,6 +28,7 @@ async function main(): Promise<number> {
         prompt: { type: "string", short: "p" },
         verbose: { type: "boolean", short: "v" },
         yes: { type: "boolean", short: "y" },
+        logout: { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
       allowPositionals: true,
@@ -38,7 +43,22 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  const config = loadConfig();
+  let config;
+  try {
+    config = loadConfig();
+  } catch (error) {
+    console.error(errorMessage(error));
+    return 2;
+  }
+
+  if (values.logout) {
+    // Deletes the tokens and the client registration; the next start logs
+    // in through the browser again.
+    const deleted = deleteAllLogins(config.oauth.tokensDir);
+    console.log(deleted.length ? `Deleted ${deleted.join(", ")}` : `No stored logins in ${config.oauth.tokensDir}.`);
+    return 0;
+  }
+
   const verbose = values.verbose === true || config.verbose;
   const prompt = values.prompt ?? (positionals.length > 0 ? positionals.join(" ") : undefined);
 
@@ -49,7 +69,10 @@ async function main(): Promise<number> {
 
   let mcp: McpConnections;
   try {
-    mcp = await connectServers(config.servers);
+    mcp = await connectServers(config.servers, {
+      createTransport: httpTransports(verbose ? loggingFetch(fetch, (line) => console.log(line)) : undefined),
+      oauth: { ...config.oauth, openBrowser: openInBrowser, log: (line) => console.log(line) },
+    });
   } catch (error) {
     console.error(errorMessage(error));
     return 1;
@@ -59,6 +82,7 @@ async function main(): Promise<number> {
     console.log(`Model: ${config.model} (Groq)`);
     console.log("Connected MCP servers:");
     describeServers(mcp).forEach((line) => console.log(line));
+    describeProblems(mcp).forEach((line) => console.log(line));
     console.log("Tools:");
     describeTools(mcp).forEach((line) => console.log(line));
 
@@ -93,7 +117,7 @@ async function oneShot(prompt: string, base: Omit<LoopDeps, "confirm">, yes: boo
   };
 
   try {
-    const answer = await runTurn(newConversation(), prompt, { ...base, confirm });
+    const answer = await runTurn(newConversation(serverNames(base.mcp)), prompt, { ...base, confirm });
     console.log(`agent> ${answer}`);
     return 0;
   } catch (error) {
@@ -111,7 +135,7 @@ async function chat(base: Omit<LoopDeps, "confirm">, mcp: McpConnections): Promi
   // Resolves to null once the user presses Ctrl+D or Ctrl+C.
   const ask = (question: string) => Promise.race([rl.question(question).catch(() => null), closed]);
   const confirm: AskUser = async (question) => isYes((await ask(question)) ?? "");
-  const history = newConversation();
+  const history = newConversation(serverNames(mcp));
 
   console.log("Type a message, /tools to list the tools, /exit to quit.");
   for (;;) {
@@ -136,6 +160,10 @@ async function chat(base: Omit<LoopDeps, "confirm">, mcp: McpConnections): Promi
   }
   rl.close();
   console.log();
+}
+
+function serverNames(mcp: McpConnections): string[] {
+  return mcp.servers.map(({ config }) => config.name);
 }
 
 process.exitCode = await main().catch((error: unknown) => {
