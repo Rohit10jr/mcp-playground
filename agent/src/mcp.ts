@@ -34,6 +34,9 @@ export type ConnectedServer = {
   available: Tool[];
   tools: RoutedTool[];
   warnings: string[];
+  // Whether requests carry an OAuth access token. A server configured for
+  // OAuth that never asked for a login (the blog with auth off) has none.
+  loggedIn?: boolean;
 };
 
 export type ServerFailure = { name: string; message: string };
@@ -270,7 +273,7 @@ async function connectServer(config: ServerConfig, options: ConnectOptions): Pro
     // The tokens are in the provider now.
     client = await openClient(config, () => createTransport(config, provider));
   }
-  return listServerTools(config, client);
+  return { ...(await listServerTools(config, client)), loggedIn: provider.tokens() !== undefined };
 }
 
 async function openClient(config: ServerConfig, createTransport: () => StreamableHTTPClientTransport): Promise<Client> {

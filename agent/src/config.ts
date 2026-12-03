@@ -3,8 +3,9 @@ import { fileURLToPath } from "node:url";
 export type ServerConfig = {
   name: string;
   url: string;
-  // "oauth": the server is protected and the agent logs in through the
-  // browser the first time (see oauth.ts). "none": no login needed.
+  // "oauth": the agent is ready to log in (see oauth.ts). It sends a token
+  // when it has one and starts the browser login only when the server
+  // answers 401, so an open server simply works. "none": never log in.
   auth: "none" | "oauth";
   // Tool names to offer the model; undefined means every tool.
   allowedTools?: string[];
@@ -50,7 +51,9 @@ const KNOWN_SERVERS: {
     urlVar: "BLOG_MCP_URL",
     defaultUrl: DEFAULT_BLOG_MCP_URL,
     toolsVar: "BLOG_TOOLS",
-    auth: "none",
+    // The blog may or may not require a login (MCP_AUTH_ISSUER on the blog
+    // decides); the agent finds out from the first 401.
+    auth: "oauth",
     hint: "Is the blog running? Start it with `npm run dev` in blog/.",
   },
   {

@@ -5,14 +5,14 @@ describe("loadConfig", () => {
   it("uses the blog alone by default", () => {
     const config = loadConfig({});
     expect(config.servers).toEqual([
-      { name: "blog", url: DEFAULT_BLOG_MCP_URL, auth: "none", hint: expect.any(String) },
+      { name: "blog", url: DEFAULT_BLOG_MCP_URL, auth: "oauth", hint: expect.any(String) },
     ]);
     expect(config.oauth).toEqual({ tokensDir: TOKENS_DIR, callbackPort: 8765, timeoutMs: 300_000 });
   });
 
   it("adds Notion, with OAuth, only when NOTION_MCP_URL is set", () => {
     const config = loadConfig({ NOTION_MCP_URL: "https://mcp.notion.com/mcp" });
-    expect(config.servers.map(({ name, auth }) => `${name}:${auth}`)).toEqual(["blog:none", "notion:oauth"]);
+    expect(config.servers.map(({ name, auth }) => `${name}:${auth}`)).toEqual(["blog:oauth", "notion:oauth"]);
     expect(config.servers[1].url).toBe("https://mcp.notion.com/mcp");
   });
 
