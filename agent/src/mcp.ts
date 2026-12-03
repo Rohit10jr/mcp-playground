@@ -13,7 +13,7 @@ import {
   type ResourceTemplateType,
   type Tool,
 } from "@modelcontextprotocol/client";
-import type { ServerConfig } from "./config.ts";
+import type { ServerConfig } from "./servers.ts";
 import { LoginRequiredError, type McpOAuthProvider } from "./oauth.ts";
 import { prefixedToolName } from "./tools.ts";
 
