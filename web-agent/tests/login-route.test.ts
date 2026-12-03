@@ -57,10 +57,16 @@ describe("POST /api/login", () => {
 });
 
 describe("POST /api/logout", () => {
-  it("clears the session cookie", async () => {
-    const response = await logout(samePost("/api/logout", { headers: { cookie: await sessionCookieHeader() } }));
+  it("clears the session cookie and the MCP logins", async () => {
+    const cookie = `${await sessionCookieHeader()}; wa_login_notion.0=a; wa_login_notion.1=b; wa_pending_blog.0=c; other=d`;
+    const response = await logout(samePost("/api/logout", { headers: { cookie } }));
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/login");
-    expect(setCookies(response)).toContain("wa_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+    expect(setCookies(response)).toEqual([
+      "wa_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+      "wa_login_notion.0=; Path=/api; Max-Age=0; HttpOnly; SameSite=Lax",
+      "wa_login_notion.1=; Path=/api; Max-Age=0; HttpOnly; SameSite=Lax",
+      "wa_pending_blog.0=; Path=/api; Max-Age=0; HttpOnly; SameSite=Lax",
+    ]);
   });
 });
