@@ -2,7 +2,7 @@ import { StreamableHTTPClientTransport, type OAuthClientProvider } from "@modelc
 import { afterEach, describe, expect, it } from "vitest";
 import type { ServerConfig } from "../src/config.ts";
 import { MemoryLoginStore, type StoredLogin } from "../src/login-store.ts";
-import { connectServer, connectServers, type ConnectedServer, type OAuthHandler } from "../src/mcp.ts";
+import { connectServer, connectServers, finishLogin, type ConnectedServer, type OAuthHandler } from "../src/mcp.ts";
 import { LoginRequiredError, McpOAuthProvider, type PendingLogin } from "../src/oauth.ts";
 import { createOAuthServer } from "./oauth-server.ts";
 
@@ -125,7 +125,7 @@ describe("a login split over several requests", () => {
     const started = (await connectFails(server, store, true)) as LoginRequiredError;
     const callback = handler(server, store, true, started.pending);
     const config: ServerConfig = { name: "notion", url: server.url, auth: "oauth" };
-    await callback.createTransport(config, callback.oauth.provider(config)).finishAuth(await browse(server, started.authorizationUrl!));
+    await finishLogin(config, callback.oauth.provider(config), await browse(server, started.authorizationUrl!), callback.createTransport);
     const before = store.snapshot()!.tokens!.access_token;
     server.expireAccessTokens();
 
@@ -142,7 +142,7 @@ describe("a login split over several requests", () => {
     const started = (await connectFails(server, store, true)) as LoginRequiredError;
     const config: ServerConfig = { name: "notion", url: server.url, auth: "oauth" };
     const callback = handler(server, store, true, started.pending);
-    await callback.createTransport(config, callback.oauth.provider(config)).finishAuth(await browse(server, started.authorizationUrl!));
+    await finishLogin(config, callback.oauth.provider(config), await browse(server, started.authorizationUrl!), callback.createTransport);
     server.expireAccessTokens();
     server.behaviour.rejectRefresh = true;
 

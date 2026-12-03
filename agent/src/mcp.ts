@@ -301,6 +301,21 @@ export async function connectServer(config: ServerConfig, options: ConnectOption
   return { ...(await listServerTools(config, client)), loggedIn: provider.tokens() !== undefined };
 }
 
+// Step 6 of the login (see oauth.ts) for a host whose browser comes back in
+// a later request: `params` are the callback's query parameters, `provider`
+// was built with the pending login. finishAuth checks `iss` against the
+// authorization server found by discovery, then exchanges the code (with the
+// PKCE verifier) and hands the tokens to the provider's store. The host must
+// have compared `state` first; the SDK does not.
+export async function finishLogin(
+  config: ServerConfig,
+  provider: McpOAuthProvider,
+  params: URLSearchParams,
+  createTransport: CreateTransport = httpTransports(),
+): Promise<void> {
+  await createTransport(config, provider).finishAuth(params);
+}
+
 async function openClient(config: ServerConfig, createTransport: () => StreamableHTTPClientTransport): Promise<Client> {
   // `mode: "auto"` first probes the server with `server/discover` and speaks
   // the 2026-07-28 revision (no initialize handshake, no session) when the
