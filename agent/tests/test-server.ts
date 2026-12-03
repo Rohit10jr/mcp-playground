@@ -58,7 +58,12 @@ function addResourceAndPrompt(server: McpServer, posts: Post[]): void {
     "post",
     new ResourceTemplate("blog://posts/{id}", {
       list: async () => ({
-        resources: posts.map((post) => ({ uri: `blog://posts/${post.id}`, name: post.title, mimeType: "text/markdown" })),
+        resources: posts.map(({ id, title }) => ({
+          uri: `blog://posts/${id}`,
+          name: title,
+          title,
+          mimeType: "text/markdown",
+        })),
       }),
     }),
     { title: "Blog post", description: "One post as Markdown.", mimeType: "text/markdown" },
