@@ -57,8 +57,20 @@ export class GroqLlm implements Llm {
   // Added up over every completed request, for `npm run compare`.
   readonly usage: UsageTotals = emptyUsage();
 
-  constructor(apiKey: string, model: string) {
-    this.client = new Groq({ apiKey });
+  // `timeoutMs` and `maxRetries` go to the SDK as they are (its defaults:
+  // 60 s per request and 2 retries). The web agent sets them lower so a
+  // slow request cannot use up the whole function time limit.
+  constructor(
+    apiKey: string,
+    model: string,
+    options: { timeoutMs?: number; maxRetries?: number; fetch?: typeof fetch } = {},
+  ) {
+    this.client = new Groq({
+      apiKey,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+      ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+    });
     this.model = model;
   }
 
@@ -77,7 +89,9 @@ export class GroqLlm implements Llm {
       // Keep only what the loop and the next request need.
       return {
         role: "assistant",
-        content: message.content,
+        // A reply with tool calls may carry no content at all; the format
+        // (and the next request) expects null then.
+        content: message.content ?? null,
         ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}),
       };
     } catch (error) {
