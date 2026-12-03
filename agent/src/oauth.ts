@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import {
   OAuthError,
+  type FetchLike,
   type OAuthClientMetadata,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
@@ -306,4 +307,65 @@ export function openInBrowser(url: URL): void {
   const child = spawn(command, args, { stdio: "ignore", detached: true });
   child.on("error", () => {});
   child.unref();
+}
+
+// Values that must never reach the terminal: anyone who sees them can act as
+// you (tokens, secrets) or finish your login (code, code_verifier).
+const SECRET_KEYS = new Set(["access_token", "refresh_token", "client_secret", "code", "code_verifier", "authorization"]);
+const REDACTED = "[redacted]";
+
+export function redact(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(redact);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, SECRET_KEYS.has(key.toLowerCase()) ? REDACTED : redact(item)]),
+    );
+  }
+  return value;
+}
+
+// A request body is JSON (registration) or a form (token requests).
+export function redactBody(body: string): string {
+  try {
+    return JSON.stringify(redact(JSON.parse(body)), null, 2);
+  } catch {
+    return [...new URLSearchParams(body)]
+      .map(([key, value]) => `${key}=${SECRET_KEYS.has(key.toLowerCase()) ? REDACTED : value}`)
+      .join("&");
+  }
+}
+
+// For --verbose: prints each HTTP request the transports and the OAuth flow
+// make (discovery, registration, token requests, MCP requests) with every
+// secret replaced by [redacted]. MCP message bodies are left out here; the
+// agent loop prints those itself.
+export function loggingFetch(base: FetchLike, log: (line: string) => void): FetchLike {
+  return async (url, init) => {
+    const lines = [`--- HTTP ${init?.method ?? "GET"} ${String(url)} ---`];
+    const authorization = new Headers(init?.headers).get("authorization");
+    if (authorization) {
+      lines.push(`authorization: ${authorization.split(" ")[0]} ${REDACTED}`);
+    }
+    const body = typeof init?.body === "string" ? init.body : init?.body instanceof URLSearchParams ? init.body.toString() : undefined;
+    if (body !== undefined && !body.includes('"jsonrpc"')) {
+      lines.push(redactBody(body));
+    }
+
+    const response = await base(url, init);
+    lines.push(`=> ${response.status}`);
+    const challenge = response.headers.get("www-authenticate");
+    if (challenge) {
+      lines.push(`www-authenticate: ${challenge}`);
+    }
+    if (response.headers.get("content-type")?.includes("application/json")) {
+      const text = await response.clone().text();
+      if (!text.includes('"jsonrpc"')) {
+        lines.push(redactBody(text));
+      }
+    }
+    log(lines.join("\n"));
+    return response;
+  };
 }
