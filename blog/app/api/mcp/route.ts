@@ -1,5 +1,6 @@
 import { createMcpHandler } from "mcp-handler";
 import { withOriginCheck } from "@/lib/mcp/origin";
+import { registerPostPrompts } from "@/lib/mcp/prompts";
 import { registerPostResources } from "@/lib/mcp/resources";
 import { registerPostTools } from "@/lib/mcp/tools";
 import { getStore } from "@/lib/storage";
@@ -15,6 +16,7 @@ const mcpHandler = createMcpHandler(
     const store = getStore();
     registerPostTools(server, store);
     registerPostResources(server, store);
+    registerPostPrompts(server);
   },
   { serverInfo: { name: "blog", version: packageJson.version } },
 );
