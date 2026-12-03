@@ -7,7 +7,7 @@ A learning project that covers both sides of MCP (Model Context Protocol).
 
 ## Status
 
-Milestone 1 is built: the blog core, its REST API and a read-only web page (`blog/`). No MCP yet.
+Milestones 1 and 2 are built: the blog core, its REST API, a read-only web page and an MCP server at `/api/mcp` with six tools for managing posts (`blog/`). The agent (`agent/`) is not built yet.
 
 ## Secrets
 

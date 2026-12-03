@@ -6,11 +6,14 @@ const title = z
   .string()
   .trim()
   .min(1, "Title must not be empty")
-  .max(TITLE_MAX_LENGTH, `Title must be at most ${TITLE_MAX_LENGTH} characters`);
+  .max(TITLE_MAX_LENGTH, `Title must be at most ${TITLE_MAX_LENGTH} characters`)
+  .describe(`Post title, 1 to ${TITLE_MAX_LENGTH} characters`);
 
-const content = z.string();
+const content = z.string().describe("Post body in Markdown");
 
-const tags = z.array(z.string().trim().min(1, "Tags must not be empty strings"));
+const tags = z
+  .array(z.string().trim().min(1, "Tags must not be empty strings"))
+  .describe('Tags for the post, for example ["mcp", "intro"]');
 
 export const createPostSchema = z.strictObject({
   title,
