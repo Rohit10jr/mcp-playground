@@ -179,6 +179,12 @@ describe("MCP endpoint with OAuth", () => {
     expect(s.as.jwksDownloads()).toBe(2);
   });
 
+  it("asks for fresh metadata and keys, so the Next.js fetch cache cannot hide a rotation", async () => {
+    await s.handler(listTools(await signToken(key)));
+    expect(s.as.requests).toEqual(["/.well-known/oauth-authorization-server", "/jwks"]);
+    expect(s.as.cacheModes).toEqual(["no-store", "no-store"]);
+  });
+
   it("does not refetch the keys for every unknown kid within the cooldown", async () => {
     const as = fakeAuthorizationServer([key]);
     const auth = createMcpAuth({ MCP_AUTH_ISSUER: ISSUER }, { fetch: as.fetch, warn: () => {} });

@@ -18,10 +18,12 @@ export function fakeAuthorizationServer(keys: SigningKey[], options: { issuer?: 
   const origin = new URL(issuer).origin;
   let published = keys;
   const requests: string[] = [];
+  const cacheModes: (RequestCache | undefined)[] = [];
 
-  const fetch = async (input: string | URL | Request): Promise<Response> => {
+  const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input);
     requests.push(url.pathname);
+    cacheModes.push(init?.cache);
     if (url.origin !== origin) {
       return new Response("unknown host", { status: 404 });
     }
@@ -37,6 +39,7 @@ export function fakeAuthorizationServer(keys: SigningKey[], options: { issuer?: 
   return {
     fetch,
     requests,
+    cacheModes,
     jwksDownloads: () => requests.filter((path) => path === "/jwks").length,
     publish: (next: SigningKey[]) => {
       published = next;

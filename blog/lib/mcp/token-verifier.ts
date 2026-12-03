@@ -48,6 +48,11 @@ const DEFAULT_COOLDOWN_MS = 30_000;
 const DEFAULT_CLOCK_TOLERANCE_SECONDS = 30;
 const HTTP_TIMEOUT_MS = 5_000;
 
+// Next.js extends fetch() with its own cache in route handlers. A cached
+// JWKS response would hide a key rotation, so every request for keys or
+// metadata asks for a fresh answer (`cache: "no-store"`); jose does the
+// caching.
+
 // Checks JWT access tokens locally with the authorization server's public
 // keys (its JWKS), so no call to the authorization server is needed per
 // request. The keys are downloaded once and cached; jose downloads them again
@@ -63,7 +68,7 @@ export function createTokenVerifier(options: TokenVerifierOptions): TokenVerifie
       return createRemoteJWKSet(jwksUrl, {
         cooldownDuration: options.jwksCooldownMs ?? DEFAULT_COOLDOWN_MS,
         timeoutDuration: HTTP_TIMEOUT_MS,
-        [customFetch]: (url, init) => fetchFn(url, init),
+        [customFetch]: (url, init) => fetchFn(url, { ...init, cache: "no-store" }),
       });
     })();
     // A failed discovery is not cached: the next request tries again.
@@ -211,7 +216,11 @@ export async function discoverJwksUri(issuer: string, fetchFn: FetchFn): Promise
   for (const url of metadataUrls(issuer)) {
     let response: Response;
     try {
-      response = await fetchFn(url.href, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
+      response = await fetchFn(url.href, {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+        cache: "no-store",
+      });
     } catch (error) {
       tried.push(`${url.href}: ${describe(error)}`);
       continue;
