@@ -200,3 +200,36 @@ Vercel's servers have a read-only filesystem, so a deployment needs Blob. `BlobS
 
 `.env.example` lists the optional variables. Locally you do not need any of them.
 
+## Deploy to Vercel
+
+The code is ready to deploy; these steps are done in the Vercel dashboard by you. Vercel's documentation could not be read while writing this guide, so button names and menu places marked *(may differ)* are from memory and may not match what you see. If a step looks different, follow the dashboard and note what changed.
+
+1. **Import the repository.** Sign in to Vercel with GitHub, choose **Add New... > Project** *(may differ)* and import this GitHub repository.
+2. **Set the Root Directory to `blog`.** The repository holds two apps, so in the import screen set **Root Directory** to `blog` *(may differ: it may be under an "Edit" button next to the directory)*. Vercel should then detect Next.js. Leave the build and install commands at their defaults and add no environment variables.
+3. **Deploy.** The first deployment works but cannot save posts yet: the site shows "No posts yet", and creating a post answers `500` with "No Vercel Blob store is connected to this project ...".
+4. **Create a Blob store.** In the project, open the **Storage** tab, create a **Blob** store and choose **private** access *(may differ)*.
+5. **Connect it to the project** for the Production environment (and Preview if you like) *(may differ: Vercel may connect it for you when you create it from the project)*. A search-result summary of Vercel's docs says that connecting a store adds `BLOB_STORE_ID` to the project and that the SDK then authenticates with Vercel's OIDC token; a `BLOB_READ_WRITE_TOKEN` is only added if you tick that option. The app works with either. Check **Settings > Environment Variables** *(may differ)*: you should see `BLOB_STORE_ID` and/or `BLOB_READ_WRITE_TOKEN`.
+6. **Redeploy.** Environment variables only reach new deployments: open **Deployments**, pick the latest one and choose **Redeploy** *(may differ)*.
+7. **Check it works.** Your production address is shown on the project page, for example `https://<your-project>.vercel.app`. Open it in a browser, then from a terminal:
+
+   ```bash
+   # create a post through the REST API (201)
+   curl -i -X POST https://<your-project>.vercel.app/api/posts \
+     -H 'Content-Type: application/json' \
+     -d '{"title":"Hello from Vercel","content":"Stored in **Vercel Blob**.","tags":["deploy"]}'
+
+   # list the tools through MCP (200 with six tools)
+   curl -s https://<your-project>.vercel.app/api/mcp \
+     -H 'Content-Type: application/json' \
+     -H 'Accept: application/json, text/event-stream' \
+     -H 'MCP-Protocol-Version: 2026-07-28' \
+     -H 'Mcp-Method: tools/list' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+   ```
+
+   Refresh the site: the new post is listed. If the create call answers `500` with the "No Vercel Blob store is connected" message, step 5 or 6 did not take effect. Any other `500`: open the deployment's **Logs** *(may differ)* and look for the error.
+
+Use the **production** address (`https://<your-project>.vercel.app`) for Claude and ChatGPT. Vercel can put Deployment Protection (a Vercel login) in front of preview deployments and their per-deployment URLs; Claude's and ChatGPT's servers cannot log in to Vercel, so a protected URL would not work for them. This could not be confirmed from Vercel's documentation: if the production URL asks for a Vercel login in a private browser window, look at **Settings > Deployment Protection** *(may differ)*.
+
+**Anyone with the URL can change your posts.** There is no sign-in yet: anyone who finds the address can create, edit and delete posts through the REST API or MCP. Keep the URL to yourself and do not put anything in posts you would mind losing. To take the app offline, Vercel may offer a way to pause the project in its settings *(may differ)*; otherwise delete the project (and the Blob store) and import it again later.
+
