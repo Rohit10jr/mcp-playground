@@ -11,10 +11,10 @@ export function compact(text: string, max = MAX_RESULT_LENGTH): string {
 }
 
 export function describeServers(mcp: McpConnections): string[] {
-  return mcp.servers.map(({ config, client }) => {
+  return mcp.servers.map(({ config, client, loggedIn }) => {
     const info = client.getServerVersion();
     const server = info ? `, server ${info.name} ${info.version}` : "";
-    const auth = config.auth === "oauth" ? ", OAuth" : "";
+    const auth = loggedIn ? ", logged in with OAuth" : "";
     return `  ${config.name}  ${config.url}  (MCP ${client.getNegotiatedProtocolVersion() ?? "?"}${server}${auth})`;
   });
 }

@@ -1,4 +1,5 @@
 import { createMcpHandler } from "mcp-handler";
+import { getMcpAuth } from "@/lib/mcp/auth";
 import { withOriginCheck } from "@/lib/mcp/origin";
 import { registerPostPrompts } from "@/lib/mcp/prompts";
 import { registerPostResources } from "@/lib/mcp/resources";
@@ -21,9 +22,13 @@ const mcpHandler = createMcpHandler(
   { serverInfo: { name: "blog", version: packageJson.version } },
 );
 
-// Requests sent from a web page on another site are answered 403 before they
-// reach the MCP server (see lib/mcp/origin.ts). This is not authentication.
-const handler = withOriginCheck(mcpHandler);
+// Two checks run before the MCP server sees a request, in this order:
+// 1. Origin: requests sent from a web page on another site are answered 403
+//    (see lib/mcp/origin.ts). This is not authentication.
+// 2. OAuth, when MCP_AUTH_ISSUER is set: a request without a valid access
+//    token for this server is answered 401 (see lib/mcp/auth.ts). Unset, the
+//    endpoint stays open as in the earlier milestones.
+const handler = withOriginCheck((request) => getMcpAuth().protect(mcpHandler)(request));
 
 // POST carries every MCP message. GET is exported as the mcp-handler docs show:
 // clients on the older 2025 protocol may try GET to open a stream, and the

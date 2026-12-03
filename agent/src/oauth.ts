@@ -4,6 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import {
   OAuthError,
   type FetchLike,
+  type OAuthClientInformationContext,
   type OAuthClientMetadata,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
@@ -59,13 +60,15 @@ export class AgentOAuthProvider implements OAuthClientProvider {
   readonly redirectUrl: string;
   readonly clientMetadata: OAuthClientMetadata;
   private readonly store: TokenStore;
+  private readonly preRegisteredClientId: string | undefined;
   private verifier: string | undefined;
   private discovery: OAuthDiscoveryState | undefined;
   private sentState: string | undefined;
   private authorizationUrl: URL | undefined;
 
-  constructor(store: TokenStore, callbackPort: number) {
+  constructor(store: TokenStore, callbackPort: number, preRegisteredClientId?: string) {
     this.store = store;
+    this.preRegisteredClientId = preRegisteredClientId;
     // Where the browser is sent after the login. A command-line program has
     // no public web address, so it listens on the loopback interface for a
     // moment; the OAuth rules for native apps (RFC 8252) allow exactly this,
@@ -99,8 +102,11 @@ export class AgentOAuthProvider implements OAuthClientProvider {
     return this.sentState;
   }
 
-  clientInformation(): StoredOAuthClientInformation | undefined {
+  clientInformation(ctx?: OAuthClientInformationContext): StoredOAuthClientInformation | undefined {
     const info = this.store.read().clientInformation;
+    if (this.preRegisteredClientId) {
+      return this.preRegistered(info, ctx);
+    }
     // A registration made for another callback port cannot be used: the
     // authorization server only redirects to the URIs registered with it.
     // Returning nothing makes the SDK register again.
@@ -108,6 +114,35 @@ export class AgentOAuthProvider implements OAuthClientProvider {
       return undefined;
     }
     return info;
+  }
+
+  // A client_id made by hand at the identity provider (BLOG_OAUTH_CLIENT_ID),
+  // for providers without Dynamic Client Registration. The MCP spec puts it
+  // first: "use pre-registered client information if available". It belongs
+  // to one authorization server: the issuer is stored with it on first use,
+  // and if the server later names another authorization server this is an
+  // error to show, not a reason to register somewhere else.
+  private preRegistered(
+    stored: StoredOAuthClientInformation | undefined,
+    ctx: OAuthClientInformationContext | undefined,
+  ): StoredOAuthClientInformation {
+    const clientId = this.preRegisteredClientId!;
+    if (stored?.client_id !== clientId) {
+      if (!ctx) {
+        return { client_id: clientId };
+      }
+      // First use with this authorization server: remember which one.
+      const bound = { client_id: clientId, issuer: ctx.issuer };
+      this.store.update({ clientInformation: bound });
+      return bound;
+    }
+    if (ctx && stored.issuer && stored.issuer.replace(/\/$/, "") !== ctx.issuer.replace(/\/$/, "")) {
+      throw new OAuthLoginError(
+        `The client_id ${clientId} was used with the authorization server ${stored.issuer}, but the server now names ${ctx.issuer}. ` +
+          "Create a client_id there, or run the agent with --logout to forget the old one.",
+      );
+    }
+    return stored;
   }
 
   saveClientInformation(clientInformation: StoredOAuthClientInformation): void {
