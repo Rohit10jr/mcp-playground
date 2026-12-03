@@ -6,7 +6,7 @@ One Next.js app with a web page and a REST API at `/api/posts`, both thin layers
 
 ## Run
 
-Requires Node.js 20.9 or newer.
+Requires Node.js 22.12 or newer.
 
 ```bash
 cd blog
