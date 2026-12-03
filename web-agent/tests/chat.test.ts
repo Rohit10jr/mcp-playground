@@ -87,7 +87,7 @@ describe("POST /api/chat", () => {
     expect(stream[7]).toEqual({ type: "answer", text: "You have 2 posts." });
     // The system message is the server's and is never sent to the browser.
     expect(historyOf(stream).map(({ role }) => role)).toEqual(["user", "assistant", "tool", "assistant"]);
-    expect(llm.requests[0].messages[0].role).toBe("system");
+    expect(llm.requests[0].messages[0]).toMatchObject({ role: "system", content: expect.stringContaining("do not use Markdown tables") });
   });
 
   it("pauses before a destructive call and returns it with a signed approval", async () => {

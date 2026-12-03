@@ -45,6 +45,10 @@ export type ChatDeps = {
 export const TIME_RESERVE_SECONDS = 25;
 const MAX_TOOL_TEXT_IN_STREAM = 20_000;
 
+// The page renders CommonMark only (react-markdown without the GFM plugin),
+// so tables would show as raw pipes.
+export const WEB_FORMAT_NOTE = "Format answers with short paragraphs and bullet lists; do not use Markdown tables.";
+
 export class ChatInputError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -71,8 +75,9 @@ export async function startChat(body: ChatRequest, deps: ChatDeps): Promise<Chat
       throw new ChatInputError(502, `No MCP server is usable right now. ${reasons.join(". ")}`);
     }
 
+    const [system] = newConversation(mcp.servers.map(({ config }) => config.name));
     const history: Message[] = [
-      ...newConversation(mcp.servers.map(({ config }) => config.name)),
+      { role: "system", content: `${system.content} ${WEB_FORMAT_NOTE}` },
       ...(body.history as Message[]),
     ];
     let stepsUsed = 0;
