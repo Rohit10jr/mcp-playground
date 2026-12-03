@@ -1,6 +1,6 @@
 # agent
 
-A terminal AI agent that works with several MCP servers at once: the blog's MCP server, and optionally Notion's hosted MCP server, which is protected by OAuth. GroqCloud provides the LLM; the official MCP TypeScript SDK (v2) provides the MCP client and the OAuth protocol steps. The agent loop is written by hand, with no agent framework, so every step is visible in `src/`.
+A terminal AI agent that works with several MCP servers at once: the blog's MCP server, and optionally Notion's hosted MCP server, which is protected by OAuth. GroqCloud provides the LLM; the official MCP TypeScript SDK (v2) provides the MCP client and the OAuth protocol steps. The agent loop is written by hand, with no agent framework, so every step is visible in `src/`. `npm run compare` sets that loop beside Groq's built-in MCP support, where Groq's servers are the MCP client instead (see [Two places the MCP client can live](#two-places-the-mcp-client-can-live)).
 
 > Built in milestones 4 and 5 and tested **without a real Groq key and without a Notion account**: the tests replace Groq with a scripted stand-in and Notion with an in-process fake OAuth server. The MCP side was checked end to end against the running blog. Against the real Notion server, everything up to the browser login was checked (discovery, client registration, the authorization URL); the login itself and everything after it happens for the first time on your machine. See [Connecting Notion](#connecting-notion).
 
@@ -88,6 +88,7 @@ In the chat, `/tools` lists the tools again and `/exit`, Ctrl+D or Ctrl+C quits.
 | `OAUTH_CALLBACK_PORT`   | `8765`                          | Local port the browser returns to after an OAuth login           |
 | `OAUTH_TIMEOUT_SECONDS` | `300`                           | How long to wait for the browser login before skipping the server |
 | `AGENT_VERBOSE`         | unset                           | `1` is the same as `--verbose`                                   |
+| `PUBLIC_MCP_URL`        | unset                           | `npm run compare` only: a public MCP server URL (see [Two places the MCP client can live](#two-places-the-mcp-client-can-live)) |
 
 The servers the agent knows are a list in `src/config.ts` (`KNOWN_SERVERS`): each entry has a name, the variable holding its URL, the variable holding its tool allow-list, and `auth: "none"` or `"oauth"`. A server is used when its URL is set or it has a default URL, so a third server is one more entry there.
 
@@ -235,6 +236,125 @@ MCP servers that act on someone's account use OAuth 2.1: the agent never sees yo
 
   Advice: connect Notion once without `NOTION_TOOLS` to see its tools and their cost, then keep only the few you use (for example the search, fetch and create/update tools) in `.env.local`. If you hit rate limits with both servers, also trim `BLOG_TOOLS`.
 
+## Two places the MCP client can live
+
+Everything above has **this program** as the MCP client: it connects to the server, lists the tools, and runs the loop that turns the model's tool requests into `tools/call`. Groq also offers the other arrangement, "remote MCP" in its Responses API: you send Groq the server's URL inside the request, and **Groq's servers** become the MCP client and run the loop. `npm run compare` (milestone 6) runs the same prompt both ways against the same server so you can see the difference.
+
+```
+ A. our loop (src/loop.ts): the MCP client is in this program
+
+   MCP server  <== MCP (tools/list, tools/call) ==>  agent  <== chat completions, one per step ==>  Groq
+
+ B. Groq built-in (src/builtin-mcp.ts): the MCP client is in Groq's servers
+
+   agent  --- 1 request: prompt + server URL --->  Groq  <== MCP (tools/list, tools/call) ==>  MCP server
+          <-- 1 reply: answer + what Groq did ---
+```
+
+- **A.** We connect, discover the tools, translate them into Groq's function format, send the conversation to Groq, run each tool call Groq asks for through our MCP client (asking you first when the tool may be destructive), and send the results back: one Groq request per step.
+- **B.** One `POST https://api.groq.com/openai/v1/responses` with a tool of type `mcp`. We never contact the MCP server. Groq lists its tools, lets the model pick, calls them and loops, then returns the answer plus a record of what it did.
+
+`groq-sdk` 1.6.0 has no Responses API, so `src/builtin-mcp.ts` calls the endpoint with `fetch` and a small hand-written type. The request it sends:
+
+```json
+{
+  "model": "openai/gpt-oss-20b",
+  "input": "Using read_wiki_structure, list the top-level topics of ...",
+  "max_output_tokens": 1000,
+  "tools": [{ "type": "mcp", "server_label": "deepwiki", "server_url": "https://mcp.deepwiki.com/mcp",
+              "require_approval": "never", "allowed_tools": ["read_wiki_structure"] }]
+}
+```
+
+The reply's `output` is a list of items in the order they happened. These were seen in real replies (trimmed copies are in `tests/fixtures/`):
+
+| Item                   | What it tells you                                                                                   |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `mcp_list_tools`       | the tools Groq's MCP client discovered (name, description, `input_schema`, `annotations`)           |
+| `reasoning`            | the model's reasoning text (GPT-OSS models)                                                          |
+| `mcp_call`             | one tool call Groq made: `name`, `arguments` (a JSON string), `output` (the result text), `status`   |
+| `mcp_approval_request` | only with `require_approval: "always"`: the call Groq stopped before, waiting for your approval      |
+| `message`              | the final answer, in `content[].text` of type `output_text`                                          |
+
+plus `status` (`"completed"`) and `usage` (`input_tokens`, `output_tokens`, `total_tokens`). Groq echoes the tool entry back with the URL path replaced by `<redacted>`.
+
+### Run it
+
+The server has to be **public**: Groq's servers connect to it from their own network, so `localhost` (and private addresses) cannot work. The script refuses them for side B before sending anything; when Groq itself cannot use a URL it answers `424` with `external_connector_error`, for example `Error retrieving tool list from MCP server: 'blog'. Reason: restricted server URL` (seen for `http://localhost:3000/api/mcp`). Until the blog is deployed, try a public no-login server such as DeepWiki's:
+
+```bash
+npm run compare -- --url https://mcp.deepwiki.com/mcp --label deepwiki --tools read_wiki_structure \
+  "Using read_wiki_structure, list the top-level topics of the GitHub repo expressjs/cors. Reply with at most 5 topic titles, comma-separated."
+```
+
+| Option                   | Meaning                                                                                       |
+| ------------------------ | --------------------------------------------------------------------------------------------- |
+| `--url <url>`            | the MCP server; default `PUBLIC_MCP_URL` from `.env.local`                                    |
+| `--label <name>`         | a short name for the server (default `remote`); our side prefixes tool names with it          |
+| `--tools a,b`            | offer only these tools, on both sides (`allowed_tools` for Groq, the allow-list for us)       |
+| `--only ours\|builtin`   | run one side only                                                                             |
+| `--yes`                  | our side: approve tools that need confirmation. Without it they are declined: nobody to ask   |
+
+Keep `--tools` small and prompts short: DeepWiki's other tools return long texts, and an early test without a tool list failed with `context_length_exceeded` because a tool result was too big for the model.
+
+Real output of that command, run on 2026-12-03 without `--yes` (only npm's own header lines left out):
+
+```
+Model: openai/gpt-oss-20b (Groq)   MCP server: deepwiki  https://mcp.deepwiki.com/mcp
+Prompt: Using read_wiki_structure, list the top-level topics of the GitHub repo expressjs/cors. Reply with at most 5 topic titles, comma-separated.
+
+=== A. Our loop: this program is the MCP client =================
+Tools (discovered by our MCP client):
+  deepwiki: 1 of 3 tools offered, tool definitions ~90 tokens (359 chars; approximate, chars/4) (all 3 would be ~317 tokens)
+    deepwiki__read_wiki_structure  asks for confirmation
+  Sent with every LLM request: tool definitions ~90 tokens (359 chars; approximate, chars/4).
+Allow deepwiki__read_wiki_structure {"repoName":"expressjs/cors"}? [y/N] no (pass --yes to approve)
+  -- deepwiki__read_wiki_structure declined, not called
+agent> I’m unable to fetch the topics because the `deepwiki__read_wiki_structure` tool wasn’t executed.
+Let me know if you’d like me to try again.
+  2 requests to Groq, 1122 tokens, 3.5 s (including connecting to the MCP server)
+
+=== B. Groq built-in: Groq's servers are the MCP client =========
+  Groq's MCP client discovered: read_wiki_structure
+  -> read_wiki_structure {"repoName":"expressjs/cors"}  (called by Groq)
+  <- read_wiki_structure: {"result":"Available pages for expressjs/cors:\n\n- 1 CORS Middleware Overview\n - 1.1 Installation and Basic Setup\n - 1.2 Simple Usage Examples\n- 2 Configuration Options\n - 2.1 Origin Configuratio... (781 chars)
+agent> CORS Middleware Overview, Configuration Options, Implementation Patterns, Internal Architecture, Security Considerations
+  1 request to Groq, 743 tokens (666 in, 77 out), 1.4 s
+
+=== Side by side ================================================
+                            A. our loop                  B. Groq built-in
+  MCP client runs in        this program                 Groq's servers
+  Requests we sent to Groq  2                            1
+  MCP tool calls            0 (sent by us)               1 (sent by Groq)
+  Tokens (Groq usage)       1122                         743
+  Time                      3.5 s                        1.4 s
+  Steps visible             each one, as it happens      afterwards, in the response
+  Confirmation possible     yes, we ask before the call  not with require_approval never
+```
+
+This run shows the main difference in one go. DeepWiki's tools carry no annotations, so our confirmation rule treats `read_wiki_structure` as possibly destructive and asks; with nobody to answer, side A declined it and the model said so. Side B called the same tool without asking anyone, because we told Groq `require_approval: "never"`. With `--yes`, side A called the tool too and gave the same answer: `2 requests to Groq, 1024 tokens, 2.8 s` against side B's `1 request, 850 tokens, 2.3 s` in that run.
+
+When the blog is deployed, run it again with your own URL (`--url https://<your-app>.vercel.app/api/mcp --label blog`, or set `PUBLIC_MCP_URL`) and a read-only prompt such as `list my posts`. The blog's tools do carry annotations, so side A will run `list_posts` without asking and ask only before `update_post` or `delete_post`, while side B, as written, would run any of them.
+
+### The trade-offs
+
+**Observed** means seen in the runs above (three real comparisons and four probe requests, one model, one server, on one day; timings vary from run to run). **Reasoning** is not measured here.
+
+| Topic                                   | A. our loop                                                                                         | B. Groq built-in                                                                                                      |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| See each step                           | Observed: each tool call and result is printed as it happens; `--verbose` shows the raw traffic.    | Observed: you only see what the response reports, after it finished (tools listed, each call with arguments and output). You cannot inspect or change a call while it runs. |
+| Ask a person before a destructive tool  | Observed: yes, we decide per call from the tool's annotations, and declining works.                 | Observed: with `require_approval: "never"` no one is asked. With `"always"` Groq stopped and returned an `mcp_approval_request` instead of calling; answering it needs a second request (not tried here). The decision is per server or tool list, not from the annotations, unless you write that logic. |
+| Credentials, OAuth tokens               | Reasoning: they stay on your machine (`agent/.tokens/`), and only the MCP server sees them.          | Reasoning: they would have to go to Groq in the request (the tool entry has a `headers` field, seen echoed back as `null`), and Groq passes them on. An interactive OAuth login like Notion's has no place to happen. |
+| Local or private servers                | Observed: anything this machine can reach, including `localhost` (that is how the blog is tested).  | Observed: refused; Groq answered `424 ... restricted server URL` for `localhost`. Only public servers work.             |
+| Code you maintain                       | Observed: the loop, routing, tool translation and confirmation are about 330 non-comment lines (`loop.ts`, `mcp.ts`, `tools.ts`, `confirm.ts`), plus `oauth.ts` for logins. | Observed: the request is one `fetch` with one tool entry; `builtin-mcp.ts` is about 190 non-comment lines, mostly reading the reply and errors. |
+| Round trips and time                    | Observed: one Groq request per step (2 for one tool call) plus our own MCP requests; 2.8–3.5 s.      | Observed: 1 request from us; Groq's MCP traffic happens inside it; 1.4–2.3 s. Reasoning: in A every extra tool step costs another round trip between your machine and Groq; in B the loop runs inside Groq, so the gap should grow with more steps. |
+| Tokens                                  | Observed: 1024–1122 total, because the whole conversation is sent again on each step.               | Observed: 743–950 total for the same task (Groq counts the tool result as input too).                                   |
+| Depending on one provider and a beta    | Reasoning: the loop is ours and uses plain chat completions with function tools, which many providers offer; swapping the LLM is a small change in `llm.ts`. | Reasoning: tied to Groq's Responses API and its MCP support, which the typed SDK does not cover yet and whose documentation could not be read during the build (see below). Other providers offer similar features with their own request shapes. |
+
+In short: **B** is less code and fewer round trips for public, read-only, no-login servers. **A** is what you need when a person must approve actions, when the server is local or private, or when credentials must not leave your machine. Both use the same MCP server unchanged: the protocol does not care who the client is.
+
+> Built and checked in milestone 6 against the real Groq API and the public DeepWiki server. Groq's documentation pages (`console.groq.com/docs/mcp`, `/docs/responses-api`) could not be reached from the build machine, so the request and reply shapes above come from `groq-sdk` (which has no Responses API types) and from the real replies, not from the docs. Neither an `mcp_call` that failed nor answering an `mcp_approval_request` was seen; the code reads a call's `error` field on the assumption that it exists.
+
 ## Troubleshooting
 
 - **`Could not connect to the MCP server "blog" ...`**: the blog is not running or `BLOG_MCP_URL` is wrong. Start it with `npm run dev` in `blog/`. With Notion also configured, the agent prints `Skipped "blog": ...` and carries on with Notion alone; it only stops when no server connects.
@@ -247,7 +367,8 @@ MCP servers that act on someone's account use OAuth 2.1: the agent never sees yo
 ## Develop
 
 ```bash
-npm test           # Vitest: scripted LLM + real MCP client against an in-process MCP server
+npm test           # Vitest: scripted LLM + real MCP client against an in-process MCP server,
+                   # recorded Groq Responses API replies for the compare script
 npm run lint       # ESLint
 npm run typecheck  # tsc --noEmit
 ```

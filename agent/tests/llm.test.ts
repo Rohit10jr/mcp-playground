@@ -1,6 +1,6 @@
 import { APIConnectionError, AuthenticationError, BadRequestError, RateLimitError } from "groq-sdk";
 import { describe, expect, it } from "vitest";
-import { describeGroqError } from "../src/llm.ts";
+import { addUsage, describeGroqError, emptyUsage } from "../src/llm.ts";
 
 const model = "openai/gpt-oss-20b";
 const body = (message: string) => ({ error: { message, type: "invalid_request_error" } });
@@ -33,5 +33,20 @@ describe("describeGroqError", () => {
   it("reports connection failures", () => {
     const error = new APIConnectionError({ message: "Connection error." });
     expect(describeGroqError(error, model)).toBe("Could not reach Groq: Connection error.");
+  });
+});
+
+describe("addUsage", () => {
+  it("adds up the usage of every request", () => {
+    const totals = emptyUsage();
+    addUsage(totals, { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 });
+    addUsage(totals, { prompt_tokens: 150, completion_tokens: 5, total_tokens: 155 });
+    expect(totals).toEqual({ requests: 2, promptTokens: 250, completionTokens: 25, totalTokens: 275 });
+  });
+
+  it("counts a request whose reply has no usage", () => {
+    const totals = emptyUsage();
+    addUsage(totals, undefined);
+    expect(totals).toEqual({ requests: 1, promptTokens: 0, completionTokens: 0, totalTokens: 0 });
   });
 });

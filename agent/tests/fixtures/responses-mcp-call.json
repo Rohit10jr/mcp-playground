@@ -1,0 +1,119 @@
+{
+  "id": "resp_01m8y21rswenx87xz05d82avkw",
+  "object": "response",
+  "status": "completed",
+  "created_at": 1796305118,
+  "output": [
+    {
+      "type": "mcp_list_tools",
+      "id": "mcpl_632781306",
+      "server_label": "deepwiki",
+      "tools": [
+        {
+          "annotations": null,
+          "description": "Get a list of documentation topics for a GitHub repository.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "repoName": {
+                "description": "GitHub repository in owner/repo format (e.g. \"facebook/react\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "repoName"
+            ],
+            "type": "object"
+          },
+          "name": "read_wiki_structure"
+        }
+      ]
+    },
+    {
+      "type": "reasoning",
+      "id": "resp_01m8y21rswenxtz53crmdnxxtr",
+      "status": "completed",
+      "content": [
+        {
+          "type": "reasoning_text",
+          "text": "User wants to use deepwiki tool read_wiki_structure to get list of documentation topics for GitHub repo expressjs/cors.  [trimmed]"
+        }
+      ],
+      "summary": []
+    },
+    {
+      "type": "mcp_call",
+      "id": "mcpc_01m8y21rswenyrzrjr4aq092s3",
+      "status": "completed",
+      "server_label": "deepwiki",
+      "name": "read_wiki_structure",
+      "arguments": "{\"repoName\":\"expressjs/cors\"}",
+      "approval_request_id": null,
+      "output": "{\"result\":\"Available pages for expressjs/cors:\\n\\n- 1 CORS Middleware Overview\\n  - 1.1 Installation and Basic Setup\\n  - 1.2 Simple Usage Examples\\n- 2 Configuration Options\\n  - 2.1 Origin Configuration\\n  - 2.2 Methods, Headers, and Credentials\\n  - 2.3 Preflight Request Options\\n- 3 Implementation Patterns\\n  - 3.1 Global CORS Configuration\\n  - 3.2 Route-Specific CORS\\n  - 3.3 Dynamic CORS Configuration\\n  - 3.4 Error Handling with CORS\\n- 4 Internal Architecture\\n  - 4.1 Request Processing Flow\\n  - 4.2 Header Configuration Functions\\n  - 4.3 Preflight vs. Actual Requests\\n- 5 Security Considerations\\n  - 5.1 Origin Security Best Practices\\n  - 5.2 Credentials and Security\\n- 6 Contributing to the Project\\n  - 6.1 Development Setup\\n  - 6.2 Testing\\n  - 6.3 Continuous Integration\"}"
+    },
+    {
+      "type": "message",
+      "id": "msg_01m8y21rsweny99e78kjhft8pa",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "1 CORS Middleware Overview, 2 Configuration Options, 3 Implementation Patterns, 4 Internal Architecture, 5 Security Considerations",
+          "annotations": [],
+          "logprobs": null
+        }
+      ]
+    }
+  ],
+  "previous_response_id": null,
+  "model": "openai/gpt-oss-20b",
+  "reasoning": {
+    "effort": "medium"
+  },
+  "max_output_tokens": 400,
+  "text": {
+    "format": {
+      "type": "text"
+    }
+  },
+  "tools": [
+    {
+      "type": "mcp",
+      "server_label": "deepwiki",
+      "server_url": "https://mcp.deepwiki.com/<redacted>",
+      "headers": null,
+      "allowed_tools": [
+        "read_wiki_structure"
+      ],
+      "require_approval": "never",
+      "server_description": null
+    }
+  ],
+  "tool_choice": "auto",
+  "truncation": "disabled",
+  "metadata": {},
+  "groq": null,
+  "temperature": 1,
+  "top_p": 1,
+  "user": null,
+  "service_tier": "default",
+  "background": false,
+  "error": null,
+  "incomplete_details": null,
+  "usage": {
+    "input_tokens": 709,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 241,
+    "output_tokens_details": {
+      "reasoning_tokens": 177
+    },
+    "total_tokens": 950
+  },
+  "parallel_tool_calls": true,
+  "store": false,
+  "top_logprobs": null,
+  "max_tool_calls": null
+}

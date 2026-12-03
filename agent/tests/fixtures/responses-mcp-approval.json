@@ -1,0 +1,102 @@
+{
+  "id": "resp_01m8y2245me4fv0s7y93qqt4f0",
+  "object": "response",
+  "status": "completed",
+  "created_at": 1796305129,
+  "output": [
+    {
+      "type": "mcp_list_tools",
+      "id": "mcpl_632781306",
+      "server_label": "deepwiki",
+      "tools": [
+        {
+          "annotations": null,
+          "description": "Get a list of documentation topics for a GitHub repository.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "repoName": {
+                "description": "GitHub repository in owner/repo format (e.g. \"facebook/react\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "repoName"
+            ],
+            "type": "object"
+          },
+          "name": "read_wiki_structure"
+        }
+      ]
+    },
+    {
+      "type": "reasoning",
+      "id": "resp_01m8y2245me4g8krk4kqq6qvj0",
+      "status": "completed",
+      "content": [
+        {
+          "type": "reasoning_text",
+          "text": "We need to call the function read_wiki_structure with repoName \"expressjs/cors\". Then parse output for top-level topics. [trimmed]"
+        }
+      ],
+      "summary": []
+    },
+    {
+      "type": "mcp_approval_request",
+      "id": "mcpr_01m8y2245me4hbe9145vjwz3t5",
+      "server_label": "deepwiki",
+      "name": "read_wiki_structure",
+      "arguments": "{\"repoName\":\"expressjs/cors\"}"
+    }
+  ],
+  "previous_response_id": null,
+  "model": "openai/gpt-oss-20b",
+  "reasoning": {
+    "effort": "medium"
+  },
+  "max_output_tokens": 300,
+  "text": {
+    "format": {
+      "type": "text"
+    }
+  },
+  "tools": [
+    {
+      "type": "mcp",
+      "server_label": "deepwiki",
+      "server_url": "https://mcp.deepwiki.com/<redacted>",
+      "headers": null,
+      "allowed_tools": [
+        "read_wiki_structure"
+      ],
+      "require_approval": "always",
+      "server_description": null
+    }
+  ],
+  "tool_choice": "auto",
+  "truncation": "disabled",
+  "metadata": {},
+  "groq": null,
+  "temperature": 1,
+  "top_p": 1,
+  "user": null,
+  "service_tier": "default",
+  "background": false,
+  "error": null,
+  "incomplete_details": null,
+  "usage": {
+    "input_tokens": 170,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 69,
+    "output_tokens_details": {
+      "reasoning_tokens": 40
+    },
+    "total_tokens": 239
+  },
+  "parallel_tool_calls": true,
+  "store": false,
+  "top_logprobs": null,
+  "max_tool_calls": null
+}
