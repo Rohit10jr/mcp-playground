@@ -4,6 +4,7 @@ import type { ServerConfig } from "../src/config.ts";
 import {
   connectServers,
   errorMessage,
+  filterTools,
   McpConnections,
   nameTools,
   resultText,
@@ -63,6 +64,28 @@ describe("connectServers", () => {
     expect(resultText(await connections.callTool("other__list_posts", {}))).toContain("On the other one");
   });
 
+  it("offers only the tools on the allow-list", async () => {
+    const { configs, createTransport } = inProcessServers({ blog: () => createPostsServer([]) });
+    connections = await connectServers([{ ...configs[0], allowedTools: ["list_posts"] }], { createTransport });
+
+    expect(connections.tools.map(({ name }) => name)).toEqual(["blog__list_posts"]);
+    expect(connections.servers[0].available.map(({ name }) => name)).toEqual(["list_posts", "delete_post"]);
+    expect(connections.servers[0].warnings).toEqual([]);
+  });
+
+  it("warns about allow-list names the server does not offer and lists the available ones", async () => {
+    const { configs, createTransport } = inProcessServers({ blog: () => createPostsServer([]) });
+    connections = await connectServers([{ ...configs[0], allowedTools: ["list_posts", "list_post", "search"] }], {
+      createTransport,
+    });
+
+    expect(connections.tools.map(({ name }) => name)).toEqual(["blog__list_posts"]);
+    expect(connections.servers[0].warnings).toEqual([
+      'The tool allow-list for "blog" names tools the server does not offer: list_post, search. ' +
+        "Available: list_posts, delete_post.",
+    ]);
+  });
+
   it("skips a server that is down and carries on with the others", async () => {
     const posts = inProcessServers({ blog: () => createPostsServer([]) });
     const down: ServerConfig = { name: "other", url: "http://other.test/mcp", auth: "none", hint: "Is it running?" };
@@ -97,6 +120,19 @@ describe("connectServers", () => {
     expect((error as Error).message).toBe(
       'Could not connect to the MCP server "blog" at http://blog.test/mcp: connect ECONNREFUSED. Is the blog running?',
     );
+  });
+});
+
+describe("filterTools", () => {
+  const config: ServerConfig = { name: "notion", url: "https://notion.test/mcp", auth: "oauth" };
+
+  it("offers every tool without an allow-list", () => {
+    expect(filterTools(config, [tool("a"), tool("b")]).offered.map(({ name }) => name)).toEqual(["a", "b"]);
+  });
+
+  it("keeps the server's order, not the allow-list's", () => {
+    const { offered } = filterTools({ ...config, allowedTools: ["c", "a"] }, [tool("a"), tool("b"), tool("c")]);
+    expect(offered.map(({ name }) => name)).toEqual(["a", "c"]);
   });
 });
 

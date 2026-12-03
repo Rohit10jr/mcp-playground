@@ -20,7 +20,10 @@ export type RoutedTool = {
 export type ConnectedServer = {
   config: ServerConfig;
   client: Client;
+  // Every tool the server offers, and the ones passed on to the model.
+  available: Tool[];
   tools: RoutedTool[];
+  warnings: string[];
 };
 
 export type ServerFailure = { name: string; message: string };
@@ -134,12 +137,33 @@ async function listServerTools(config: ServerConfig, client: Client): Promise<Co
   try {
     // Tool discovery. Called without a cursor, listTools() follows the
     // server's `nextCursor` pages itself and returns the full list.
-    const { tools } = await client.listTools();
-    return { config, client, tools: nameTools(config.name, tools) };
+    const { tools: available } = await client.listTools();
+    const { offered, warnings } = filterTools(config, available);
+    return { config, client, available, tools: nameTools(config.name, offered), warnings };
   } catch (error) {
     await client.close().catch(() => {});
     throw new ServerConnectionError(`Connected to "${config.name}" but could not use its tools: ${errorMessage(error)}`);
   }
+}
+
+// The allow-list. Every tool's name, description and input schema is sent to
+// the model with every request, and a large server can offer dozens of
+// tools: thousands of tokens per request before you have typed a word, which
+// on a free tier quickly hits the tokens-per-minute limit. Offering only the
+// tools you need keeps requests small and helps the model pick the right one.
+export function filterTools(config: ServerConfig, available: Tool[]): { offered: Tool[]; warnings: string[] } {
+  if (!config.allowedTools) {
+    return { offered: available, warnings: [] };
+  }
+  const names = new Set(available.map((tool) => tool.name));
+  const unknown = config.allowedTools.filter((name) => !names.has(name));
+  const warnings = unknown.length
+    ? [
+        `The tool allow-list for "${config.name}" names tools the server does not offer: ${unknown.join(", ")}. ` +
+          `Available: ${[...names].join(", ") || "(none)"}.`,
+      ]
+    : [];
+  return { offered: available.filter((tool) => config.allowedTools!.includes(tool.name)), warnings };
 }
 
 // Gives each tool its prefixed name. Within one server two names can still
