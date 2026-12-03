@@ -1,8 +1,8 @@
 # blog
 
-The blog application and its MCP server. Built in milestones 1 to 3.
+The blog application and its MCP server. Built in milestones 1 to 3; the code is ready to deploy to Vercel (see [Deploy to Vercel](#deploy-to-vercel)).
 
-One Next.js app with a web page and a REST API at `/api/posts`, both thin layers over one posts module (`lib/posts`). Posts are stored as a single JSON file behind a small storage interface (`lib/storage`): a local file in development, Vercel Blob in production later. The same posts are also available to AI clients through an MCP endpoint at `/api/mcp` (see [MCP server](#mcp-server)).
+One Next.js app with a web page and a REST API at `/api/posts`, both thin layers over one posts module (`lib/posts`). Posts are stored as a single JSON document behind a small storage interface (`lib/storage`): a local file in development, one private blob in Vercel Blob when deployed (see [Storage](#storage)). The same posts are also available to AI clients through an MCP endpoint at `/api/mcp` (see [MCP server](#mcp-server)), which Claude and ChatGPT can use once the app is deployed (see [Connect Claude](#connect-claude) and [Connect ChatGPT](#connect-chatgpt)).
 
 ## Run
 
@@ -161,3 +161,42 @@ curl -s http://localhost:3000/api/mcp \
 ```
 
 The tool's own output is the JSON string inside `result.content[0].text`. Calling `get_post` with an unknown id returns `"isError":true` and the text `Post <id> not found` instead.
+
+### Browser requests and the Origin check
+
+Browsers add an `Origin` header (the site of the page that sent the request) to requests a web page makes to another site. The MCP spec requires a server to check it and answer `403` when it is present and not allowed, so that a web page you happen to visit cannot use your browser to call the server. `lib/mcp/origin.ts` does this before any MCP message is handled:
+
+- no `Origin` header (curl, the Inspector CLI, Claude's and ChatGPT's servers): served as usual;
+- `Origin` is the server's own site (for example `http://localhost:3000` locally, or your `*.vercel.app` address when deployed): served;
+- `Origin` is listed in the `MCP_ALLOWED_ORIGINS` environment variable (comma-separated, for example `https://example.com,https://other.example`): served;
+- any other `Origin`: `403` with `{"jsonrpc":"2.0","error":{"code":-32000,"message":"Invalid Origin: <host>"},"id":null}`, and no tool runs.
+
+The comparison uses the MCP SDK's own helper, which compares hostnames only (scheme and port are ignored). This is **not** authentication: anyone who knows the URL can still call every tool from outside a browser. Sign-in (OAuth) is a later milestone.
+
+Try it with `npm run dev` running (the list-tools request from above, plus an `Origin` header):
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/api/mcp \
+  -H 'Origin: https://evil.example' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: tools/list' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+# 403; with -H 'Origin: http://localhost:3000' instead it prints 200
+```
+
+## Storage
+
+`lib/storage/index.ts` picks the store from the environment when the app starts handling requests:
+
+| Environment                                         | Store                                                                                     |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `BLOB_READ_WRITE_TOKEN` or `BLOB_STORE_ID` is set   | `BlobStore`: all posts in one private blob, `posts.json`, in Vercel Blob                  |
+| neither is set, `VERCEL` is set (deployed, no store) | reads return no posts; writes fail with "No Vercel Blob store is connected to this project ..." |
+| neither is set (local development)                  | `FileStore`: `data/posts.json`, as before                                                 |
+
+Vercel's servers have a read-only filesystem, so a deployment needs Blob. `BlobStore` reads the blob from origin storage on every request (`useCache: false`), so a post created a moment ago is always visible. Writes replace the whole blob, last write wins: two changes at the same instant can overwrite each other. That is acceptable for this project; a production app would use a database or conditional writes.
+
+`.env.example` lists the optional variables. Locally you do not need any of them.
+
