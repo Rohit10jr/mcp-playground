@@ -123,11 +123,17 @@ async function connectServer(config: ServerConfig, createTransport: CreateTransp
 }
 
 export function errorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    const cause = error.cause instanceof Error ? ` (${error.cause.message})` : "";
-    return error.message + cause;
+  if (!(error instanceof Error)) {
+    return String(error);
   }
-  return String(error);
+  // Network errors hide the useful part (e.g. ECONNREFUSED) in `cause`.
+  let message = error.message;
+  for (let cause = error.cause; cause instanceof Error; cause = cause.cause) {
+    if (!message.includes(cause.message)) {
+      message += ` (${cause.message})`;
+    }
+  }
+  return message;
 }
 
 // Joins the text blocks of a tool result: that text is what the model reads.

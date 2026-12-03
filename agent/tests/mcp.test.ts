@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { connectServers, McpConnections, resultText, ServerConnectionError } from "../src/mcp.ts";
+import { connectServers, errorMessage, McpConnections, resultText, ServerConnectionError } from "../src/mcp.ts";
 import { createPostsServer, inProcessServers } from "./test-server.ts";
 
 let connections: McpConnections | undefined;
@@ -69,5 +69,17 @@ describe("resultText", () => {
         ],
       }),
     ).toBe("first\n[image content]\nsecond");
+  });
+});
+
+describe("errorMessage", () => {
+  it("adds the causes that say something new", () => {
+    const refused = new Error("connect ECONNREFUSED 127.0.0.1:3999");
+    const fetchFailed = new TypeError("fetch failed", { cause: refused });
+    const probe = new Error("Version negotiation probe failed: fetch failed", { cause: fetchFailed });
+
+    expect(errorMessage(probe)).toBe(
+      "Version negotiation probe failed: fetch failed (connect ECONNREFUSED 127.0.0.1:3999)",
+    );
   });
 });
