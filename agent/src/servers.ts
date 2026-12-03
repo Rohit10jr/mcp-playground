@@ -47,9 +47,16 @@ const KNOWN_SERVERS: {
     name: "notion",
     urlVar: "NOTION_MCP_URL",
     toolsVar: "NOTION_TOOLS",
+    clientIdVar: "NOTION_OAUTH_CLIENT_ID",
     auth: "oauth",
   },
 ];
+
+// Every server the agents know, configured or not, with the variable that
+// turns it on (the web agent lists the ones that are not configured).
+export function knownServers(): { name: string; urlVar: string }[] {
+  return KNOWN_SERVERS.map(({ name, urlVar }) => ({ name, urlVar }));
+}
 
 export function loadServers(env: Record<string, string | undefined>): ServerConfig[] {
   const servers: ServerConfig[] = [];
