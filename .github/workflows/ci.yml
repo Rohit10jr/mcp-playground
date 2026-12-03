@@ -46,3 +46,27 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+
+  web-agent:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-agent
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            web-agent/package-lock.json
+            agent/package-lock.json
+
+      # postinstall also runs `npm ci` in ../agent: the app imports the
+      # agent's core from ../agent/src, and the tests use its test servers.
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
