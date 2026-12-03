@@ -14,7 +14,8 @@ export function describeServers(mcp: McpConnections): string[] {
   return mcp.servers.map(({ config, client }) => {
     const info = client.getServerVersion();
     const server = info ? `, server ${info.name} ${info.version}` : "";
-    return `  ${config.name}  ${config.url}  (MCP ${client.getNegotiatedProtocolVersion() ?? "?"}${server})`;
+    const auth = config.auth === "oauth" ? ", OAuth" : "";
+    return `  ${config.name}  ${config.url}  (MCP ${client.getNegotiatedProtocolVersion() ?? "?"}${server}${auth})`;
   });
 }
 

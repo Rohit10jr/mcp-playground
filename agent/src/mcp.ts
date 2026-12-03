@@ -2,10 +2,13 @@ import {
   Client,
   StreamableHTTPClientTransport,
   type CallToolResult,
+  type FetchLike,
+  type OAuthClientProvider,
   type Tool,
-  type Transport,
 } from "@modelcontextprotocol/client";
-import type { ServerConfig } from "./config.ts";
+import type { OAuthSettings, ServerConfig } from "./config.ts";
+import { AgentOAuthProvider, logInWithBrowser, type LoginOptions } from "./oauth.ts";
+import { TokenStore } from "./token-store.ts";
 import { prefixedToolName } from "./tools.ts";
 
 // A tool as the agent offers it: `name` is what the model sees and calls
@@ -28,17 +31,27 @@ export type ConnectedServer = {
 
 export type ServerFailure = { name: string; message: string };
 
-export type CreateTransport = (server: ServerConfig) => Transport;
+export type CreateTransport = (server: ServerConfig, authProvider?: OAuthClientProvider) => StreamableHTTPClientTransport;
 
 export type ConnectOptions = {
   createTransport?: CreateTransport;
+  // Needed when a server has `auth: "oauth"`.
+  oauth?: OAuthSettings & Omit<LoginOptions, "callbackPort" | "timeoutMs">;
 };
 
 const clientInfo = { name: "mcp-playground-agent", version: "0.1.0" };
 
 // One MCP client per server: a Client holds exactly one connection.
-// Streamable HTTP is the transport for remote servers like the blog.
-const httpTransport: CreateTransport = (server) => new StreamableHTTPClientTransport(new URL(server.url));
+// Streamable HTTP is the transport for remote servers like the blog and
+// Notion. A given `fetch` replaces the global one for every request the
+// transport makes, OAuth requests included (used for --verbose).
+export function httpTransports(fetch?: FetchLike): CreateTransport {
+  return (server, authProvider) =>
+    new StreamableHTTPClientTransport(new URL(server.url), {
+      ...(authProvider ? { authProvider } : {}),
+      ...(fetch ? { fetch } : {}),
+    });
+}
 
 export class ServerConnectionError extends Error {}
 
@@ -110,11 +123,42 @@ export async function connectServers(configs: ServerConfig[], options: ConnectOp
 }
 
 async function connectServer(config: ServerConfig, options: ConnectOptions): Promise<ConnectedServer> {
-  const createTransport = options.createTransport ?? httpTransport;
-  return listServerTools(config, await openClient(config, () => createTransport(config)));
+  const createTransport = options.createTransport ?? httpTransports();
+  if (config.auth === "none") {
+    return listServerTools(config, await openClient(config, () => createTransport(config)));
+  }
+
+  const oauth = options.oauth;
+  if (!oauth) {
+    throw new ServerConnectionError(`"${config.name}" needs OAuth, but no OAuth settings were given.`);
+  }
+  const provider = new AgentOAuthProvider(new TokenStore(oauth.tokensDir, config.name, config.url), oauth.callbackPort);
+  // With stored, valid tokens this first attempt simply succeeds.
+  let transport: StreamableHTTPClientTransport | undefined;
+  let client: Client;
+  try {
+    client = await openClient(config, () => (transport = createTransport(config, provider)));
+  } catch (error) {
+    // Only a 401 that the SDK could not settle with stored or refreshed
+    // tokens leaves an authorization URL behind: a person has to log in.
+    // Any other failure (server down, DNS) is reported as it is.
+    const authorizationUrl = provider.takeAuthorizationUrl();
+    if (!authorizationUrl || !transport) {
+      throw error;
+    }
+    try {
+      await logInWithBrowser(config.name, provider, transport, authorizationUrl, oauth);
+    } catch (loginError) {
+      throw new ServerConnectionError(`Could not log in to "${config.name}": ${errorMessage(loginError)}`);
+    }
+    // A started transport cannot be reused, so connect again on a fresh one.
+    // The tokens are in the provider now.
+    client = await openClient(config, () => createTransport(config, provider));
+  }
+  return listServerTools(config, client);
 }
 
-async function openClient(config: ServerConfig, createTransport: () => Transport): Promise<Client> {
+async function openClient(config: ServerConfig, createTransport: () => StreamableHTTPClientTransport): Promise<Client> {
   // `mode: "auto"` first probes the server with `server/discover` and speaks
   // the 2026-07-28 revision (no initialize handshake, no session) when the
   // server offers it, as the blog does. A server that only knows the 2025
