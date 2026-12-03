@@ -1,0 +1,31 @@
+# dependencies
+node_modules/
+
+# build output
+.next/
+dist/
+out/
+*.tsbuildinfo
+
+# secrets and local config
+.env
+.env.*
+!.env.example
+
+# Vercel
+.vercel/
+
+# local blog data (dev storage)
+blog/data/
+
+# agent OAuth tokens
+agent/.tokens/
+
+# planning notes, decision record and working rules (kept locally, not published)
+docs/
+CLAUDE.md
+
+# misc
+.DS_Store
+npm-debug.log*
+coverage/
