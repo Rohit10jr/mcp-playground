@@ -1,27 +1,15 @@
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { StoredOAuthClientInformation, StoredOAuthTokens } from "@modelcontextprotocol/client";
+import { mergeLogin, type LoginStore, type StoredLogin } from "./login-store.ts";
 
-// What is kept on disk for one OAuth-protected server, so the next start
-// needs no browser:
-// - clientInformation: the client_id the authorization server gave us when we
-//   registered (Dynamic Client Registration). Registering again on every start
-//   would work but leaves a pile of unused clients on the server.
-// - tokens: the access token (sent with every MCP request) and the refresh
-//   token (traded for a new access token when the old one expires).
-// The PKCE verifier and `state` are not stored: they only matter during one
-// login and live in memory for those few minutes.
-export type StoredLogin = {
-  serverUrl: string;
-  clientInformation?: StoredOAuthClientInformation;
-  tokens?: StoredOAuthTokens;
-};
+export type { StoredLogin } from "./login-store.ts";
 
-// One JSON file per server: `<tokensDir>/<server name>.json`. The tokens are
-// as good as a password for that account, so the directory is private to the
+// The terminal agent's LoginStore: one JSON file per server,
+// `<tokensDir>/<server name>.json`. The tokens are as good as a password
+// for that account, so the directory is private to the
 // user (0700), each file is readable only by the user (0600), and
 // agent/.tokens/ is ignored by Git.
-export class TokenStore {
+export class TokenStore implements LoginStore {
   readonly path: string;
   private readonly dir: string;
   private readonly serverUrl: string;
@@ -45,12 +33,7 @@ export class TokenStore {
   }
 
   update(change: Partial<Omit<StoredLogin, "serverUrl">>): void {
-    const next: StoredLogin = { ...this.read(), ...change, serverUrl: this.serverUrl };
-    for (const key of ["clientInformation", "tokens"] as const) {
-      if (next[key] === undefined) {
-        delete next[key];
-      }
-    }
+    const next = mergeLogin(this.read(), this.serverUrl, change);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     writeFileSync(this.path, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
     // `mode` only applies when the file is created; make sure of it anyway.

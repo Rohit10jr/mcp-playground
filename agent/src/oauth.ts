@@ -12,7 +12,7 @@ import {
   type StoredOAuthTokens,
   type StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import type { TokenStore } from "./token-store.ts";
+import type { LoginStore } from "./login-store.ts";
 
 // How OAuth fits into MCP, in the order things happen for a server like
 // Notion's (the SDK does the protocol steps; this file supplies storage, the
@@ -59,14 +59,14 @@ export class OAuthLoginError extends Error {}
 export class AgentOAuthProvider implements OAuthClientProvider {
   readonly redirectUrl: string;
   readonly clientMetadata: OAuthClientMetadata;
-  private readonly store: TokenStore;
+  private readonly store: LoginStore;
   private readonly preRegisteredClientId: string | undefined;
   private verifier: string | undefined;
   private discovery: OAuthDiscoveryState | undefined;
   private sentState: string | undefined;
   private authorizationUrl: URL | undefined;
 
-  constructor(store: TokenStore, callbackPort: number, preRegisteredClientId?: string) {
+  constructor(store: LoginStore, callbackPort: number, preRegisteredClientId?: string) {
     this.store = store;
     this.preRegisteredClientId = preRegisteredClientId;
     // Where the browser is sent after the login. A command-line program has
