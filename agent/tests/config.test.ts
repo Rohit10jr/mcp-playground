@@ -22,6 +22,11 @@ describe("loadConfig", () => {
     expect(config.servers[1].allowedTools).toEqual(["search", "fetch"]);
   });
 
+  it("reads a pre-registered OAuth client_id for the blog", () => {
+    expect(loadConfig({ BLOG_OAUTH_CLIENT_ID: " blog-agent " }).servers[0].oauthClientId).toBe("blog-agent");
+    expect(loadConfig({ BLOG_OAUTH_CLIENT_ID: "" }).servers[0]).not.toHaveProperty("oauthClientId");
+  });
+
   it("reads the callback port and login timeout", () => {
     const config = loadConfig({ OAUTH_CALLBACK_PORT: "9000", OAUTH_TIMEOUT_SECONDS: "20" });
     expect(config.oauth.callbackPort).toBe(9000);

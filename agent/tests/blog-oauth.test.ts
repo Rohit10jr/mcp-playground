@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig, type ServerConfig } from "../src/config.ts";
 import { describeServers } from "../src/display.ts";
 import { connectServers, McpConnections } from "../src/mcp.ts";
+import { AgentOAuthProvider, OAuthLoginError } from "../src/oauth.ts";
+import { TokenStore, type StoredLogin } from "../src/token-store.ts";
 import { createOAuthServer, type OAuthServerOptions } from "./oauth-server.ts";
 
 // The blog's MCP server as the agent sees it with MCP_AUTH_ISSUER set: the
@@ -64,6 +66,7 @@ async function start(server: ReturnType<typeof blogServer>, extra: Partial<Serve
 }
 
 const tokenFile = () => join(tokensDir, "blog.json");
+const stored = () => JSON.parse(readFileSync(tokenFile(), "utf8")) as StoredLogin;
 
 describe("the blog with auth off", () => {
   it("connects without a login and stores nothing", async () => {
@@ -110,11 +113,47 @@ describe("the blog with auth on", () => {
     expect(connections!.tools.map(({ name }) => name)).toEqual(["blog__search", "blog__trash_page"]);
   });
 
+  it("uses a pre-registered client_id (BLOG_OAUTH_CLIENT_ID) when the provider has no registration", async () => {
+    const redirectUri = `http://127.0.0.1:${port}/callback`;
+    const server = blogServer({ registration: false, preRegistered: [{ clientId: "blog-agent", redirectUri }] });
+    await start(server, { oauthClientId: "blog-agent" });
+
+    expect(server.seen.registrations).toEqual([]);
+    expect(server.seen.clientIds).toEqual(["blog-agent"]);
+    expect(stored().clientInformation).toEqual({ client_id: "blog-agent", issuer: ORIGIN });
+    expect(connections!.servers[0].loggedIn).toBe(true);
+
+    // The next start reuses the tokens; nothing is registered.
+    await connections!.close();
+    const { visits } = await start(server, { oauthClientId: "blog-agent" });
+    expect(visits).toEqual([]);
+    expect(server.seen.registrations).toEqual([]);
+  });
+
   it("explains the failure when there is neither registration nor a client_id", async () => {
     const server = blogServer({ registration: false });
     const error = await start(server).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain('"blog"');
     expect(server.seen.authorizations).toBe(0);
+  });
+});
+
+describe("a pre-registered client_id", () => {
+  it("is bound to the authorization server it was first used with", () => {
+    const store = new TokenStore(tokensDir, "blog", BLOG_URL);
+    const provider = new AgentOAuthProvider(store, port, "blog-agent");
+    expect(provider.clientInformation({ issuer: "https://idp.example" })).toEqual({ client_id: "blog-agent", issuer: "https://idp.example" });
+
+    store.update({ clientInformation: { client_id: "blog-agent", issuer: "https://idp.example/" } });
+    expect(provider.clientInformation({ issuer: "https://idp.example" })).toMatchObject({ client_id: "blog-agent" });
+    expect(() => provider.clientInformation({ issuer: "https://other-idp.example" })).toThrow(OAuthLoginError);
+  });
+
+  it("replaces a registration stored from before the client_id was set", () => {
+    const store = new TokenStore(tokensDir, "blog", BLOG_URL);
+    store.update({ clientInformation: { client_id: "dev-registered", redirect_uris: ["http://127.0.0.1:1/callback"] } });
+    const provider = new AgentOAuthProvider(store, port, "blog-agent");
+    expect(provider.clientInformation()).toEqual({ client_id: "blog-agent" });
   });
 });

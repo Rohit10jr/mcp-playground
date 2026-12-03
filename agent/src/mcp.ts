@@ -250,7 +250,11 @@ async function connectServer(config: ServerConfig, options: ConnectOptions): Pro
   if (!oauth) {
     throw new ServerConnectionError(`"${config.name}" needs OAuth, but no OAuth settings were given.`);
   }
-  const provider = new AgentOAuthProvider(new TokenStore(oauth.tokensDir, config.name, config.url), oauth.callbackPort);
+  const provider = new AgentOAuthProvider(
+    new TokenStore(oauth.tokensDir, config.name, config.url),
+    oauth.callbackPort,
+    config.oauthClientId,
+  );
   // With stored, valid tokens this first attempt simply succeeds.
   let transport: StreamableHTTPClientTransport | undefined;
   let client: Client;

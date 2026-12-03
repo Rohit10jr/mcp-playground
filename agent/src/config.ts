@@ -7,6 +7,9 @@ export type ServerConfig = {
   // when it has one and starts the browser login only when the server
   // answers 401, so an open server simply works. "none": never log in.
   auth: "none" | "oauth";
+  // A client_id created by hand at the authorization server, for identity
+  // providers without Dynamic Client Registration. Unset: register.
+  oauthClientId?: string;
   // Tool names to offer the model; undefined means every tool.
   allowedTools?: string[];
   // Shown when the server cannot be reached, e.g. how to start it.
@@ -43,6 +46,7 @@ const KNOWN_SERVERS: {
   urlVar: string;
   defaultUrl?: string;
   toolsVar: string;
+  clientIdVar?: string;
   auth: ServerConfig["auth"];
   hint?: string;
 }[] = [
@@ -51,6 +55,7 @@ const KNOWN_SERVERS: {
     urlVar: "BLOG_MCP_URL",
     defaultUrl: DEFAULT_BLOG_MCP_URL,
     toolsVar: "BLOG_TOOLS",
+    clientIdVar: "BLOG_OAUTH_CLIENT_ID",
     // The blog may or may not require a login (MCP_AUTH_ISSUER on the blog
     // decides); the agent finds out from the first 401.
     auth: "oauth",
@@ -72,10 +77,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       continue;
     }
     const allowedTools = parseToolList(env[known.toolsVar]);
+    const oauthClientId = known.clientIdVar ? env[known.clientIdVar]?.trim() : undefined;
     servers.push({
       name: known.name,
       url,
       auth: known.auth,
+      ...(oauthClientId ? { oauthClientId } : {}),
       ...(allowedTools ? { allowedTools } : {}),
       ...(known.hint ? { hint: known.hint } : {}),
     });
