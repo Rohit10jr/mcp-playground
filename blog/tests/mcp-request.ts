@@ -22,11 +22,23 @@ export async function mcpRequest(
   method: string,
   params: Record<string, unknown> = {},
 ): Promise<JsonRpcResponse> {
+  const request = buildMcpRequest(method, params);
+  const id = ((await request.clone().json()) as { id: number }).id;
+  return parseResponse(await handler(request), id);
+}
+
+export function buildMcpRequest(
+  method: string,
+  params: Record<string, unknown> = {},
+  extraHeaders: Record<string, string> = {},
+  url = "http://localhost/api/mcp",
+): Request {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
     "MCP-Protocol-Version": PROTOCOL_VERSION,
     "Mcp-Method": method,
+    ...extraHeaders,
   };
   if (typeof params.name === "string") {
     headers["Mcp-Name"] = params.name;
@@ -44,21 +56,14 @@ export async function mcpRequest(
       },
     },
   };
-  const response = await handler(
-    new Request("http://localhost/api/mcp", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-    }),
-  );
-  return parseResponse(response, body.id);
+  return new Request(url, { method: "POST", headers, body: JSON.stringify(body) });
 }
 
 // The server may answer with a single JSON body or with a Server-Sent Events
 // stream (used when it sends notifications before the result). In the SSE case
 // each `data:` line holds one JSON-RPC message; the response to our request is
 // the one carrying our id.
-async function parseResponse(response: Response, id: number): Promise<JsonRpcResponse> {
+export async function parseResponse(response: Response, id: number): Promise<JsonRpcResponse> {
   const text = await response.text();
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
     return JSON.parse(text) as JsonRpcResponse;
