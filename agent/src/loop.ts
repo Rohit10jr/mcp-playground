@@ -46,11 +46,13 @@ export function newConversation(serverNames: string[]): Message[] {
 // tool by name in its reply. The host (this loop) runs each requested tool
 // through MCP, appends the results to the conversation and calls the LLM
 // again, until the LLM answers without asking for tools. `history` is the
-// whole conversation and is extended in place.
-export async function runTurn(history: Message[], userText: string, deps: LoopDeps): Promise<string> {
+// whole conversation and is extended in place. The turn is usually the text
+// the user typed; for an MCP prompt (/prompt) it is the messages the server
+// returned from prompts/get, which take the place of the typed message.
+export async function runTurn(history: Message[], userInput: string | Message[], deps: LoopDeps): Promise<string> {
   const { llm, mcp, onEvent = () => {}, maxSteps = MAX_STEPS } = deps;
   const tools = mcp.tools.map(({ name, tool }) => toFunctionTool(tool, name));
-  history.push({ role: "user", content: userText });
+  history.push(...(typeof userInput === "string" ? [{ role: "user" as const, content: userInput }] : userInput));
 
   for (let step = 0; step < maxSteps; step++) {
     onEvent({ type: "llm_request", messages: history, tools });

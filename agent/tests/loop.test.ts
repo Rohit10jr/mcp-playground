@@ -78,6 +78,17 @@ describe("runTurn", () => {
     expect(history.map((m) => m.role)).toEqual(["system", "user", "assistant"]);
   });
 
+  it("takes the turn as messages, as a /prompt gives them", async () => {
+    const { llm, deps, history } = await setup([answer("Drafted.")]);
+    const turn: Message[] = [
+      { role: "user", content: "Draft a post about MCP." },
+      { role: "assistant", content: "Title:" },
+    ];
+
+    expect(await runTurn(history, turn, deps)).toBe("Drafted.");
+    expect(llm.requests[0].messages.slice(1)).toEqual(turn);
+  });
+
   it("runs one tool call, sends the result back and returns the answer", async () => {
     const list = call("blog__list_posts", {});
     const { llm, deps, questions, events, history } = await setup([toolCalls(list), answer("You have 2 posts.")]);

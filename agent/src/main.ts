@@ -1,9 +1,11 @@
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
+import { parseCommand } from "./commands.ts";
 import { loadConfig } from "./config.ts";
 import { isYes, type AskUser } from "./confirm.ts";
 import { describeProblems, describeServers, describeTools, formatEvent } from "./display.ts";
-import { GroqLlm, LlmError } from "./llm.ts";
+import { runCommand } from "./host-commands.ts";
+import { GroqLlm, LlmError, type Message } from "./llm.ts";
 import { newConversation, runTurn, type LoopDeps } from "./loop.ts";
 import { connectServers, errorMessage, httpTransports, type McpConnections } from "./mcp.ts";
 import { loggingFetch, openInBrowser } from "./oauth.ts";
@@ -137,22 +139,33 @@ async function chat(base: Omit<LoopDeps, "confirm">, mcp: McpConnections): Promi
   const confirm: AskUser = async (question) => isYes((await ask(question)) ?? "");
   const history = newConversation(serverNames(mcp));
 
-  console.log("Type a message, /tools to list the tools, /exit to quit.");
+  console.log("Type a message, /help for commands, /exit to quit.");
   for (;;) {
     const line = await ask("you> ");
-    if (line === null || line.trim() === "/exit") {
+    if (line === null) {
       break;
     }
     const text = line.trim();
     if (text === "") {
       continue;
     }
-    if (text === "/tools") {
-      describeTools(mcp).forEach((toolLine) => console.log(toolLine));
-      continue;
+    // Slash commands are for the host: they list or read resources, fetch
+    // prompts and so on, and never reach the model as typed text.
+    const command = parseCommand(text);
+    if (command?.type === "exit") {
+      break;
+    }
+    let turn: string | Message[] = text;
+    if (command) {
+      const outcome = await runCommand(command, mcp, history);
+      outcome.lines.forEach((outputLine) => console.log(outputLine));
+      if (!outcome.turn) {
+        continue;
+      }
+      turn = outcome.turn;
     }
     try {
-      const answer = await runTurn(history, text, { ...base, confirm });
+      const answer = await runTurn(history, turn, { ...base, confirm });
       console.log(`agent> ${answer}`);
     } catch (error) {
       console.error(error instanceof LlmError ? error.message : `Error: ${errorMessage(error)}`);

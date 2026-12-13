@@ -63,7 +63,7 @@ Refresh http://localhost:3000 after creating a post to see it listed.
 
 ## MCP server
 
-`/api/mcp` is a remote MCP server (Streamable HTTP, MCP spec revision 2026-07-28). It exposes the same posts as the REST API and the web page, through the same store, as six tools. Tool definitions are in `lib/mcp/tools.ts`; the route in `app/api/mcp/route.ts` only wires them to the store.
+`/api/mcp` is a remote MCP server (Streamable HTTP, MCP spec revision 2026-07-28). It exposes the same posts as the REST API and the web page, through the same store, as six tools, one resource template and one prompt (see [Resources and prompts](#resources-and-prompts)). Tool definitions are in `lib/mcp/tools.ts`, the resource in `lib/mcp/resources.ts`, the prompt in `lib/mcp/prompts.ts`; the route in `app/api/mcp/route.ts` only wires them to the store.
 
 | Tool           | Input                              | Returns                                                         | Hints                  |
 | -------------- | ---------------------------------- | --------------------------------------------------------------- | ---------------------- |
@@ -109,7 +109,7 @@ Each MCP message is a JSON-RPC request sent as its own `POST`. The headers:
 - `Accept: application/json, text/event-stream`: the client accepts a plain JSON reply or an event stream (the spec requires both).
 - `MCP-Protocol-Version: 2026-07-28`: the protocol revision; must match `_meta` in the body.
 - `Mcp-Method`: a copy of the JSON-RPC `method`, so proxies can route without reading the body.
-- `Mcp-Name`: a copy of the tool name, required for `tools/call`.
+- `Mcp-Name`: a copy of the tool name for `tools/call`, the prompt name for `prompts/get`, or the resource URI for `resources/read`; required for those three.
 
 The body's `params._meta` must carry the protocol version and the client's capabilities (`{}` here). If a header and the body disagree, or `_meta` is missing, the server answers `400` with a JSON-RPC error.
 
@@ -161,6 +161,83 @@ curl -s http://localhost:3000/api/mcp \
 ```
 
 The tool's own output is the JSON string inside `result.content[0].text`. Calling `get_post` with an unknown id returns `"isError":true` and the text `Post <id> not found` instead.
+
+### Resources and prompts
+
+Tools are only one of the three things an MCP server can offer. The other two are chosen by someone else:
+
+| Primitive | Who decides to use it | In this server |
+| --------- | --------------------- | -------------- |
+| tool      | the model, in the middle of a conversation | `list_posts`, `create_post`, ... |
+| resource  | the application (the host): it lists them, shows them in a picker and attaches the ones you pick as context | `blog://posts/{id}`: one post as Markdown |
+| prompt    | the user: typically a slash command or menu entry | `draft_post`: asks the model to write a post and save it |
+
+**The resource.** The URI template `blog://posts/{id}` stands for every post. `resources/templates/list` advertises the pattern, and `resources/list` names each existing post with its concrete URI (name and title = the post's title, description = date and tags). `resources/read` returns the post as `text/markdown`: the title as a heading, a line with tags and dates, then the content. An unknown id is a JSON-RPC error with code `-32602` (Invalid Params) and `data: { "uri": ... }`, the code the 2026-07-28 spec requires for a missing resource (earlier revisions used `-32002`). Unlike a tool, a resource has no `isError` result: the error is for the application, not the model.
+
+**The prompt.** `draft_post` takes `topic` (required) and `tone` (optional) and returns one `user` message asking the model to draft a post on the topic and then save it with the `create_post` tool. The client sends that message to the model as if you had typed it. A missing `topic` is rejected with `-32602` before the prompt is built.
+
+The `curl` requests follow [Try it with curl](#try-it-with-curl); only the method, `Mcp-Name` and `params` change. List the resources (with one post in the store):
+
+```bash
+curl -s http://localhost:3000/api/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: resources/list' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"resources/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+```json
+{"result":{"resources":[{"title":"Hello from MCP","description":"Blog post from 2026-12-03, tagged mcp","mimeType":"text/markdown","uri":"blog://posts/7b6ea24b-b543-49fe-adb7-f3c6f5747037","name":"Hello from MCP"}],"resultType":"complete","ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"blog","version":"0.1.0"}}},"jsonrpc":"2.0","id":4}
+```
+
+`resources/templates/list` (same request, other method) returns the pattern: `{"name":"post","uriTemplate":"blog://posts/{id}","title":"Blog post",...}`.
+
+Read one post (put a URI from the list in both `Mcp-Name` and `params.uri`):
+
+```bash
+curl -s http://localhost:3000/api/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: resources/read' \
+  -H 'Mcp-Name: blog://posts/7b6ea24b-b543-49fe-adb7-f3c6f5747037' \
+  -d '{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"blog://posts/7b6ea24b-b543-49fe-adb7-f3c6f5747037","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+```json
+{"result":{"contents":[{"uri":"blog://posts/7b6ea24b-b543-49fe-adb7-f3c6f5747037","mimeType":"text/markdown","text":"# Hello from MCP\n\nTags: mcp | Created: 2026-12-03T17:39:14.432Z | Updated: 2026-12-03T17:39:14.432Z\n\nWritten through **MCP**."}],"resultType":"complete","ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"blog","version":"0.1.0"}}},"jsonrpc":"2.0","id":6}
+```
+
+With an unknown id, for example `blog://posts/no-such-id`:
+
+```json
+{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"Post no-such-id not found","data":{"uri":"blog://posts/no-such-id"}}}
+```
+
+Get the prompt (`prompts/list` shows it and its two arguments):
+
+```bash
+curl -s http://localhost:3000/api/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: prompts/get' \
+  -H 'Mcp-Name: draft_post' \
+  -d '{"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"draft_post","arguments":{"topic":"MCP resources","tone":"friendly"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+```json
+{"result":{"messages":[{"role":"user","content":{"type":"text","text":"Draft a blog post about: MCP resources\nWrite it in a friendly tone.\nGive it a short, specific title, write the content in Markdown (a few short paragraphs) and choose up to three tags.\nThen save it with the create_post tool, and reply with the new post's title and id."}}],"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"blog","version":"0.1.0"}}},"jsonrpc":"2.0","id":9}
+```
+
+Without `topic` (`"arguments":{}`):
+
+```json
+{"jsonrpc":"2.0","id":10,"error":{"code":-32602,"message":"Invalid arguments for prompt draft_post: topic: Invalid input: expected string, received undefined"}}
+```
+
+The server only returns the message; it does not run a model. Sending it to a model is the client's job, as the agent's `/prompt` command does (see [`agent/README.md`](../agent/README.md)).
 
 ### Browser requests and the Origin check
 

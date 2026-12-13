@@ -40,8 +40,11 @@ export function buildMcpRequest(
     "Mcp-Method": method,
     ...extraHeaders,
   };
-  if (typeof params.name === "string") {
-    headers["Mcp-Name"] = params.name;
+  // Mcp-Name mirrors `params.name` (tools/call, prompts/get) or `params.uri`
+  // (resources/read).
+  const name = params.name ?? params.uri;
+  if (typeof name === "string") {
+    headers["Mcp-Name"] = name;
   }
   const body = {
     jsonrpc: "2.0",
