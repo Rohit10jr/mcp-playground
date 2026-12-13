@@ -8,7 +8,8 @@ import { runCommand } from "./host-commands.ts";
 import { GroqLlm, LlmError, type Message } from "./llm.ts";
 import { newConversation, runTurn, type LoopDeps } from "./loop.ts";
 import { connectServers, errorMessage, httpTransports, type McpConnections } from "./mcp.ts";
-import { loggingFetch, openInBrowser } from "./oauth.ts";
+import { loggingFetch } from "./oauth.ts";
+import { openInBrowser, terminalOAuth } from "./oauth-terminal.ts";
 import { deleteAllLogins } from "./token-store.ts";
 
 const USAGE = `Usage:
@@ -73,7 +74,7 @@ async function main(): Promise<number> {
   try {
     mcp = await connectServers(config.servers, {
       createTransport: httpTransports(verbose ? loggingFetch(fetch, (line) => console.log(line)) : undefined),
-      oauth: { ...config.oauth, openBrowser: openInBrowser, log: (line) => console.log(line) },
+      oauth: terminalOAuth({ ...config.oauth, openBrowser: openInBrowser, log: (line) => console.log(line) }),
     });
   } catch (error) {
     console.error(errorMessage(error));

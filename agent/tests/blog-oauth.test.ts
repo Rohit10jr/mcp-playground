@@ -9,6 +9,7 @@ import { describeServers } from "../src/display.ts";
 import { connectServers, McpConnections } from "../src/mcp.ts";
 import { AgentOAuthProvider, OAuthLoginError } from "../src/oauth.ts";
 import { TokenStore, type StoredLogin } from "../src/token-store.ts";
+import { terminalOAuth } from "../src/oauth-terminal.ts";
 import { createOAuthServer, type OAuthServerOptions } from "./oauth-server.ts";
 
 // The blog's MCP server as the agent sees it with MCP_AUTH_ISSUER set: the
@@ -51,7 +52,7 @@ async function start(server: ReturnType<typeof blogServer>, extra: Partial<Serve
   connections = await connectServers([blog], {
     createTransport: (config, authProvider) =>
       new StreamableHTTPClientTransport(new URL(config.url), { ...(authProvider ? { authProvider } : {}), fetch: server.fetch }),
-    oauth: {
+    oauth: terminalOAuth({
       tokensDir,
       callbackPort: port,
       timeoutMs: 5000,
@@ -60,7 +61,7 @@ async function start(server: ReturnType<typeof blogServer>, extra: Partial<Serve
         return server.browser(url);
       },
       log: () => {},
-    },
+    }),
   });
   return { visits };
 }

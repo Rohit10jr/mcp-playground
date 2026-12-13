@@ -1,5 +1,7 @@
 # agent
 
+> A web version of this agent, the same core running in a serverless Next.js app behind a login, is in [`../web-agent/`](../web-agent/README.md).
+
 A terminal AI agent that works with several MCP servers at once: the blog's MCP server, and optionally Notion's hosted MCP server, which is protected by OAuth. GroqCloud provides the LLM; the official MCP TypeScript SDK (v2) provides the MCP client and the OAuth protocol steps. The agent loop is written by hand, with no agent framework, so every step is visible in `src/`. `npm run compare` sets that loop beside Groq's built-in MCP support, where Groq's servers are the MCP client instead (see [Two places the MCP client can live](#two-places-the-mcp-client-can-live)).
 
 > Built in milestones 4 and 5 and tested **without a real Groq key and without a Notion account**: the tests replace Groq with a scripted stand-in and Notion with an in-process fake OAuth server. The MCP side was checked end to end against the running blog. Against the real Notion server, everything up to the browser login was checked (discovery, client registration, the authorization URL); the login itself and everything after it happens for the first time on your machine. See [Connecting Notion](#connecting-notion).
@@ -86,12 +88,13 @@ In the chat, `/help` lists the slash commands (see [Resources and prompts: slash
 | `BLOG_OAUTH_CLIENT_ID`  | unset (register automatically)  | A client_id created by hand at the blog's identity provider, for providers without Dynamic Client Registration (see [Connecting to the protected blog](#connecting-to-the-protected-blog)) |
 | `NOTION_MCP_URL`        | unset (Notion not used)         | `https://mcp.notion.com/mcp` to connect Notion                   |
 | `NOTION_TOOLS`          | unset (all tools)               | Comma-separated Notion tools to offer the model                  |
+| `NOTION_OAUTH_CLIENT_ID` | unset (register automatically) | A client_id created by hand for Notion, if Notion ever needs one; works like `BLOG_OAUTH_CLIENT_ID` |
 | `OAUTH_CALLBACK_PORT`   | `8765`                          | Local port the browser returns to after an OAuth login           |
 | `OAUTH_TIMEOUT_SECONDS` | `300`                           | How long to wait for the browser login before skipping the server |
 | `AGENT_VERBOSE`         | unset                           | `1` is the same as `--verbose`                                   |
 | `PUBLIC_MCP_URL`        | unset                           | `npm run compare` only: a public MCP server URL (see [Two places the MCP client can live](#two-places-the-mcp-client-can-live)) |
 
-The servers the agent knows are a list in `src/config.ts` (`KNOWN_SERVERS`): each entry has a name, the variable holding its URL, the variable holding its tool allow-list, and `auth: "none"` or `"oauth"`. `"oauth"` means "ready to log in": the agent sends a token when it has one and starts a login only when the server answers 401, so the blog uses it too and works whether or not the blog requires a login. A server is used when its URL is set or it has a default URL, so a third server is one more entry there.
+The servers the agent knows are a list in `src/servers.ts` (`KNOWN_SERVERS`, shared with the web agent): each entry has a name, the variable holding its URL, the variable holding its tool allow-list, and `auth: "none"` or `"oauth"`. `"oauth"` means "ready to log in": the agent sends a token when it has one and starts a login only when the server answers 401, so the blog uses it too and works whether or not the blog requires a login. A server is used when its URL is set or it has a default URL, so a third server is one more entry there.
 
 ## Example prompts
 
@@ -213,7 +216,7 @@ Plain `http://` works only for `localhost` and `127.0.0.1`: the SDK refuses to s
 
 ## How the OAuth flow works
 
-MCP servers that act on someone's account use OAuth 2.1: the agent never sees your Notion password, it gets a token that Notion issued for this program and this MCP server only. The SDK (`@modelcontextprotocol/client`) does the protocol steps; `src/oauth.ts` supplies storage, the browser step and the local callback, and `src/mcp.ts` (`connectServer`) puts them in order. The examples are Notion's real responses.
+MCP servers that act on someone's account use OAuth 2.1: the agent never sees your Notion password, it gets a token that Notion issued for this program and this MCP server only. The SDK (`@modelcontextprotocol/client`) does the protocol steps; `src/oauth.ts` supplies the `OAuthClientProvider` (shared with the web agent), `src/oauth-terminal.ts` the terminal's part (file storage, the browser step and the local callback), and `src/mcp.ts` (`connectServer`) puts them in order. The examples are Notion's real responses.
 
 1. **Request without a token, 401.** The transport gets an `authProvider` (`AgentOAuthProvider`) and sends the first MCP request without a token. Notion answers:
 
@@ -248,7 +251,7 @@ MCP servers that act on someone's account use OAuth 2.1: the agent never sees yo
 
 8. **Connect again.** A started transport cannot be reused, so `connectServer` connects on a fresh one; every request now carries `Authorization: Bearer <access token>`.
 
-**What is stored and why** (`src/token-store.ts`, `agent/.tokens/<server>.json`, mode 0600 in a 0700 directory): the server URL (a file for another URL is ignored), the client registration (so the agent does not register a new client on every start) and the tokens (so you do not log in every time). The PKCE verifier, `state` and discovery results only matter during one login and stay in memory.
+**What is stored and why** (`src/token-store.ts`, the file implementation of the `LoginStore` interface in `src/login-store.ts`; `agent/.tokens/<server>.json`, mode 0600 in a 0700 directory): the server URL (a file for another URL is ignored), the client registration (so the agent does not register a new client on every start) and the tokens (so you do not log in every time). The PKCE verifier, `state` and discovery results only matter during one login and stay in memory.
 
 **Expiry and refresh.** The SDK does not track expiry times; it sends the stored access token, and when the server answers 401 again it trades the refresh token for a new access token at `/token` (`grant_type=refresh_token`), saves it and retries once. If the refresh token is rejected (`invalid_grant`), the SDK calls `invalidateCredentials("tokens")` and starts over at step 5, so you see the login URL again.
 
@@ -447,3 +450,7 @@ npm run typecheck  # tsc --noEmit
 ```
 
 The tests use no network and no key: the MCP servers run in-process through the SDK's `createMcpHandler`, and the transport's `fetch` calls them directly. `tests/oauth-server.ts` is a fake OAuth-protected server shaped like Notion's (discovery documents, `/register`, `/authorize`, `/token` with PKCE checks and refresh, an MCP endpoint that answers 401 without a valid token); the only real socket is the agent's own callback listener on 127.0.0.1, which a test "browser" function calls. `tests/blog-oauth.test.ts` shapes the same fake like the protected blog (`/api/mcp`, metadata only at the URL in the 401, no registration with a pre-registered client_id) and checks PKCE, `state` and the `resource` parameter in the authorization, token and refresh requests.
+
+### Shared with the web agent
+
+The web agent ([`../web-agent/`](../web-agent/README.md)) imports these files directly from `src/`, so there is one implementation of each: `loop.ts` (the loop, which can pause for a decision and resume: `continueTurn`), `mcp.ts` (connections, routing, `finishLogin`), `tools.ts`, `confirm.ts`, `llm.ts`, `oauth.ts` (the `OAuthClientProvider`), `login-store.ts` and `servers.ts`. These files import no terminal or file-system code; that lives in `main.ts`, `config.ts`, `oauth-terminal.ts` and `token-store.ts`. A change here is also a change to the web agent, so run its tests too (`npm test` in `web-agent/`).
