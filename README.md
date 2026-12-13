@@ -7,7 +7,7 @@ A learning project that covers both sides of MCP (Model Context Protocol).
 
 ## Status
 
-Milestones 1 to 3 are built: the blog core, its REST API, a read-only web page and an MCP server at `/api/mcp` with six tools for managing posts (`blog/`). The blog code is ready to deploy to Vercel, with posts stored in Vercel Blob, but it is not deployed yet; [`blog/README.md`](blog/README.md) has the deployment steps and how to connect Claude and ChatGPT. The agent (`agent/`) is not built yet.
+Milestones 1 to 3 are built: the blog core, its REST API, a read-only web page and an MCP server at `/api/mcp` with six tools for managing posts (`blog/`). The blog code is ready to deploy to Vercel, with posts stored in Vercel Blob, but it is not deployed yet; [`blog/README.md`](blog/README.md) has the deployment steps and how to connect Claude and ChatGPT. Milestone 4 built the agent (`agent/`): a terminal chat that uses Groq as the LLM, connects to the blog's MCP server as an MCP client, runs the tool-calling loop itself and asks before destructive tools; see [`agent/README.md`](agent/README.md). Connecting it to the Notion MCP server is the next milestone.
 
 ## Secrets
 

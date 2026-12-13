@@ -1,0 +1,144 @@
+import { createInterface } from "node:readline/promises";
+import { parseArgs } from "node:util";
+import { loadConfig } from "./config.ts";
+import { isYes, type AskUser } from "./confirm.ts";
+import { describeServers, describeTools, formatEvent } from "./display.ts";
+import { GroqLlm, LlmError } from "./llm.ts";
+import { newConversation, runTurn, type LoopDeps } from "./loop.ts";
+import { connectServers, errorMessage, type McpConnections } from "./mcp.ts";
+
+const USAGE = `Usage:
+  npm start                         chat in the terminal
+  npm start -- "list my posts"      answer one message and exit
+  npm start -- --prompt "..."       the same, as a flag
+
+Options:
+  --verbose   print every LLM request and reply and every MCP call in full
+  --yes       one-shot mode: approve tools that need confirmation`;
+
+async function main(): Promise<number> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      options: {
+        prompt: { type: "string", short: "p" },
+        verbose: { type: "boolean", short: "v" },
+        yes: { type: "boolean", short: "y" },
+        help: { type: "boolean", short: "h" },
+      },
+      allowPositionals: true,
+    });
+  } catch (error) {
+    console.error(`${errorMessage(error)}\n\n${USAGE}`);
+    return 2;
+  }
+  const { values, positionals } = parsed;
+  if (values.help) {
+    console.log(USAGE);
+    return 0;
+  }
+
+  const config = loadConfig();
+  const verbose = values.verbose === true || config.verbose;
+  const prompt = values.prompt ?? (positionals.length > 0 ? positionals.join(" ") : undefined);
+
+  if (!config.groqApiKey) {
+    console.error("GROQ_API_KEY is not set: copy .env.example to .env.local in agent/ and put your Groq API key there.");
+    return 1;
+  }
+
+  let mcp: McpConnections;
+  try {
+    mcp = await connectServers(config.servers);
+  } catch (error) {
+    console.error(errorMessage(error));
+    return 1;
+  }
+
+  try {
+    console.log(`Model: ${config.model} (Groq)`);
+    console.log("Connected MCP servers:");
+    describeServers(mcp).forEach((line) => console.log(line));
+    console.log("Tools:");
+    describeTools(mcp).forEach((line) => console.log(line));
+
+    const base = {
+      llm: new GroqLlm(config.groqApiKey, config.model),
+      mcp,
+      onEvent: (event) => formatEvent(event, verbose).forEach((line) => console.log(line)),
+    } satisfies Omit<LoopDeps, "confirm">;
+
+    if (prompt !== undefined) {
+      return await oneShot(prompt, base, values.yes === true);
+    }
+    await chat(base, mcp);
+    return 0;
+  } finally {
+    await mcp.close();
+  }
+}
+
+async function oneShot(prompt: string, base: Omit<LoopDeps, "confirm">, yes: boolean): Promise<number> {
+  const rl = process.stdin.isTTY && !yes ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
+  const confirm: AskUser = async (question) => {
+    if (yes) {
+      console.log(`${question}yes (--yes)`);
+      return true;
+    }
+    if (rl) {
+      return isYes(await rl.question(question));
+    }
+    console.log(`${question}no (stdin is not a terminal; pass --yes to approve)`);
+    return false;
+  };
+
+  try {
+    const answer = await runTurn(newConversation(), prompt, { ...base, confirm });
+    console.log(`agent> ${answer}`);
+    return 0;
+  } catch (error) {
+    console.error(error instanceof LlmError ? error.message : errorMessage(error));
+    return 1;
+  } finally {
+    rl?.close();
+  }
+}
+
+async function chat(base: Omit<LoopDeps, "confirm">, mcp: McpConnections): Promise<void> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const closed = new Promise<null>((resolve) => rl.once("close", () => resolve(null)));
+  rl.on("SIGINT", () => rl.close());
+  // Resolves to null once the user presses Ctrl+D or Ctrl+C.
+  const ask = (question: string) => Promise.race([rl.question(question).catch(() => null), closed]);
+  const confirm: AskUser = async (question) => isYes((await ask(question)) ?? "");
+  const history = newConversation();
+
+  console.log("Type a message, /tools to list the tools, /exit to quit.");
+  for (;;) {
+    const line = await ask("you> ");
+    if (line === null || line.trim() === "/exit") {
+      break;
+    }
+    const text = line.trim();
+    if (text === "") {
+      continue;
+    }
+    if (text === "/tools") {
+      describeTools(mcp).forEach((toolLine) => console.log(toolLine));
+      continue;
+    }
+    try {
+      const answer = await runTurn(history, text, { ...base, confirm });
+      console.log(`agent> ${answer}`);
+    } catch (error) {
+      console.error(error instanceof LlmError ? error.message : `Error: ${errorMessage(error)}`);
+    }
+  }
+  rl.close();
+  console.log();
+}
+
+process.exitCode = await main().catch((error: unknown) => {
+  console.error(errorMessage(error));
+  return 1;
+});
