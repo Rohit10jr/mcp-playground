@@ -7,12 +7,28 @@ import { createMcpHandler, fromJsonSchema, McpServer } from "@modelcontextprotoc
 // WWW-Authenticate header until it gets a valid bearer token. Like
 // test-server.ts it is reached through an injected `fetch`, so no port is
 // opened; only the agent's own callback listener on 127.0.0.1 is real.
-export function createOAuthServer(origin = "https://notion.test") {
-  const mcpUrl = `${origin}/mcp`;
-  const resourceMetadataUrl = `${origin}/.well-known/oauth-protected-resource/mcp`;
+//
+// Options shape it like the blog instead: another MCP path, the metadata at
+// a URL only the 401 answer names, no Dynamic Client Registration but a
+// client_id created by hand.
+export type OAuthServerOptions = {
+  mcpPath?: string;
+  resourceMetadataPath?: string;
+  registration?: boolean;
+  preRegistered?: { clientId: string; redirectUri: string }[];
+};
+
+export function createOAuthServer(origin = "https://notion.test", options: OAuthServerOptions = {}) {
+  const mcpPath = options.mcpPath ?? "/mcp";
+  const mcpUrl = `${origin}${mcpPath}`;
+  const resourceMetadataPath = options.resourceMetadataPath ?? `/.well-known/oauth-protected-resource${mcpPath}`;
+  const resourceMetadataUrl = `${origin}${resourceMetadataPath}`;
+  const registration = options.registration ?? true;
   const mcp = createMcpHandler(() => createPagesServer());
 
-  const clients = new Map<string, { redirectUris: string[] }>();
+  const clients = new Map<string, { redirectUris: string[] }>(
+    (options.preRegistered ?? []).map(({ clientId, redirectUri }) => [clientId, { redirectUris: [redirectUri] }]),
+  );
   const codes = new Map<string, { clientId: string; redirectUri: string; challenge: string }>();
   const accessTokens = new Set<string>();
   const refreshTokens = new Set<string>();
@@ -21,12 +37,16 @@ export function createOAuthServer(origin = "https://notion.test") {
   const seen = {
     registrations: [] as Record<string, unknown>[],
     authorizations: 0,
+    clientIds: [] as (string | null)[],
+    challengeMethods: [] as (string | null)[],
+    mcpRequests: 0,
     grants: [] as string[],
     resources: [] as (string | null)[],
     issued: [] as string[],
   };
   // Switches the tests flip to make the server misbehave.
-  const behaviour = { denyAccess: false, rejectRefresh: false, wrongState: false };
+  // `open`: the MCP endpoint needs no token (a blog with auth off).
+  const behaviour = { denyAccess: false, rejectRefresh: false, wrongState: false, open: false };
 
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -44,16 +64,30 @@ export function createOAuthServer(origin = "https://notion.test") {
 
   async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === resourceMetadataPath) {
+      return json({ resource: mcpUrl, authorization_servers: [origin], scopes_supported: ["default"] });
+    }
+    if (url.pathname === mcpPath) {
+      seen.mcpRequests++;
+      const token = request.headers.get("authorization")?.replace(/^Bearer /, "");
+      if (!behaviour.open && (!token || !accessTokens.has(token))) {
+        // What tells a client it must log in, and where to start looking.
+        return new Response(null, {
+          status: 401,
+          headers: {
+            "www-authenticate": `Bearer realm="OAuth", resource_metadata="${resourceMetadataUrl}", scope="default"`,
+          },
+        });
+      }
+      return mcp.fetch(request);
+    }
     switch (url.pathname) {
-      case "/.well-known/oauth-protected-resource/mcp":
-        return json({ resource: mcpUrl, authorization_servers: [origin], scopes_supported: ["default"] });
-
       case "/.well-known/oauth-authorization-server":
         return json({
           issuer: origin,
           authorization_endpoint: `${origin}/authorize`,
           token_endpoint: `${origin}/token`,
-          registration_endpoint: `${origin}/register`,
+          ...(registration ? { registration_endpoint: `${origin}/register` } : {}),
           response_types_supported: ["code"],
           grant_types_supported: ["authorization_code", "refresh_token"],
           code_challenge_methods_supported: ["S256"],
@@ -63,6 +97,9 @@ export function createOAuthServer(origin = "https://notion.test") {
         });
 
       case "/register": {
+        if (!registration) {
+          break;
+        }
         const metadata = (await request.json()) as Record<string, unknown>;
         seen.registrations.push(metadata);
         const clientId = `client-${secret()}`;
@@ -73,6 +110,8 @@ export function createOAuthServer(origin = "https://notion.test") {
       case "/authorize": {
         seen.authorizations++;
         const params = url.searchParams;
+        seen.clientIds.push(params.get("client_id"));
+        seen.challengeMethods.push(params.get("code_challenge_method"));
         const client = clients.get(params.get("client_id") ?? "");
         const redirectUri = params.get("redirect_uri") ?? "";
         if (!client || !client.redirectUris.includes(redirectUri)) {
@@ -125,19 +164,6 @@ export function createOAuthServer(origin = "https://notion.test") {
         return oauthError("unsupported_grant_type", grant);
       }
 
-      case "/mcp": {
-        const token = request.headers.get("authorization")?.replace(/^Bearer /, "");
-        if (!token || !accessTokens.has(token)) {
-          // What tells a client it must log in, and where to start looking.
-          return new Response(null, {
-            status: 401,
-            headers: {
-              "www-authenticate": `Bearer realm="OAuth", resource_metadata="${resourceMetadataUrl}", scope="default"`,
-            },
-          });
-        }
-        return mcp.fetch(request);
-      }
     }
     return new Response("not found", { status: 404 });
   }

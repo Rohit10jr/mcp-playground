@@ -83,6 +83,7 @@ In the chat, `/help` lists the slash commands (see [Resources and prompts: slash
 | `GROQ_MODEL`            | `openai/gpt-oss-20b`            | Groq model; it must support tool use                             |
 | `BLOG_MCP_URL`          | `http://localhost:3000/api/mcp` | The blog's MCP endpoint                                          |
 | `BLOG_TOOLS`            | unset (all tools)               | Comma-separated blog tools to offer the model                    |
+| `BLOG_OAUTH_CLIENT_ID`  | unset (register automatically)  | A client_id created by hand at the blog's identity provider, for providers without Dynamic Client Registration (see [Connecting to the protected blog](#connecting-to-the-protected-blog)) |
 | `NOTION_MCP_URL`        | unset (Notion not used)         | `https://mcp.notion.com/mcp` to connect Notion                   |
 | `NOTION_TOOLS`          | unset (all tools)               | Comma-separated Notion tools to offer the model                  |
 | `OAUTH_CALLBACK_PORT`   | `8765`                          | Local port the browser returns to after an OAuth login           |
@@ -90,7 +91,7 @@ In the chat, `/help` lists the slash commands (see [Resources and prompts: slash
 | `AGENT_VERBOSE`         | unset                           | `1` is the same as `--verbose`                                   |
 | `PUBLIC_MCP_URL`        | unset                           | `npm run compare` only: a public MCP server URL (see [Two places the MCP client can live](#two-places-the-mcp-client-can-live)) |
 
-The servers the agent knows are a list in `src/config.ts` (`KNOWN_SERVERS`): each entry has a name, the variable holding its URL, the variable holding its tool allow-list, and `auth: "none"` or `"oauth"`. A server is used when its URL is set or it has a default URL, so a third server is one more entry there.
+The servers the agent knows are a list in `src/config.ts` (`KNOWN_SERVERS`): each entry has a name, the variable holding its URL, the variable holding its tool allow-list, and `auth: "none"` or `"oauth"`. `"oauth"` means "ready to log in": the agent sends a token when it has one and starts a login only when the server answers 401, so the blog uses it too and works whether or not the blog requires a login. A server is used when its URL is set or it has a default URL, so a third server is one more entry there.
 
 ## Example prompts
 
@@ -185,6 +186,30 @@ What the login messages mean:
 - **`Access was denied in the browser (access_denied)`**: you clicked Cancel / Deny. Start again to retry.
 - **`No answer from the browser within N s`**: the login was not finished in time. Raise `OAUTH_TIMEOUT_SECONDS` if you need longer.
 - **`Could not listen on 127.0.0.1:8765 ... (EADDRINUSE)`**: another program uses the port; set `OAUTH_CALLBACK_PORT` to a free one (the agent registers a new client for the new port).
+
+## Connecting to the protected blog
+
+When the blog runs with `MCP_AUTH_ISSUER` set (see "Protecting the MCP server with OAuth" in [`blog/README.md`](../blog/README.md#protecting-the-mcp-server-with-oauth)), its MCP endpoint answers 401 until the agent sends a token. Nothing needs to be configured in the agent: the blog entry is an OAuth server like Notion, and the login starts on the first 401. With the blog open (no `MCP_AUTH_ISSUER`), no login happens and nothing is stored.
+
+The steps are the ones in [How the OAuth flow works](#how-the-oauth-flow-works), with the blog as the resource server and its identity provider (locally, the development server from `npm run auth:dev` in `blog/`) as the authorization server:
+
+1. 401 from `http://localhost:3000/api/mcp` with `resource_metadata="http://localhost:3000/.well-known/oauth-protected-resource/api/mcp"`.
+2. That document names the authorization server (`http://127.0.0.1:9000` locally); the SDK reads its metadata.
+3. The agent registers (Dynamic Client Registration) unless `BLOG_OAUTH_CLIENT_ID` is set.
+4. The login URL carries PKCE (`code_challenge_method=S256`), a random `state`, and `resource=http://localhost:3000/api/mcp`: the token is requested for the blog's MCP endpoint only. The token request and every refresh send the same `resource`.
+5. The browser step and token exchange, as for Notion. The startup line then says `(MCP 2026-07-28, server blog 0.1.0, logged in with OAuth)`.
+
+The login is stored in `agent/.tokens/blog.json` (mode 0600). `npm start -- --logout` forgets it. A full local walkthrough with the expected output is in the blog README.
+
+**A client_id created by hand.** Some identity providers have no Dynamic Client Registration. Then create a public client there (no client secret, PKCE, redirect URI `http://127.0.0.1:8765/callback`, or the port in `OAUTH_CALLBACK_PORT`) and put its id in `agent/.env.local`:
+
+```bash
+BLOG_OAUTH_CLIENT_ID=your-client-id
+```
+
+The agent then skips registration. The client_id belongs to one authorization server: the agent remembers which one on first use and refuses (with a message) if the blog later names another one, instead of quietly registering there. With the development server you can try this with `DEV_AUTH_CLIENT_ID=blog-agent` there and `BLOG_OAUTH_CLIENT_ID=blog-agent` here.
+
+Plain `http://` works only for `localhost` and `127.0.0.1`: the SDK refuses to send credentials to a token endpoint without TLS anywhere else.
 
 ## How the OAuth flow works
 
@@ -406,6 +431,7 @@ In short: **B** is less code and fewer round trips for public, read-only, no-log
 
 - **`Could not connect to the MCP server "blog" ...`**: the blog is not running or `BLOG_MCP_URL` is wrong. Start it with `npm run dev` in `blog/`. With Notion also configured, the agent prints `Skipped "blog": ...` and carries on with Notion alone; it only stops when no server connects.
 - **`Skipped "notion": Could not log in ...`**: see [Connecting Notion](#connecting-notion) for each message.
+- **The blog asks for a login you did not expect**: the blog runs with `MCP_AUTH_ISSUER` set. See [Connecting to the protected blog](#connecting-to-the-protected-blog).
 - **`GROQ_API_KEY is not set`**: create `agent/.env.local` from `.env.example` and set the key. The line `.env.local not found. Continuing without it.` comes from Node and only means the file is missing.
 - **`Groq rejected the API key (401)`**: the key is wrong or revoked.
 - **`Groq rate limit reached (429) ...`**: the free tier limits requests and tokens per minute. The Groq SDK already retried twice; wait the time shown and try again, or use a smaller model.
@@ -420,4 +446,4 @@ npm run lint       # ESLint
 npm run typecheck  # tsc --noEmit
 ```
 
-The tests use no network and no key: the MCP servers run in-process through the SDK's `createMcpHandler`, and the transport's `fetch` calls them directly. `tests/oauth-server.ts` is a fake OAuth-protected server shaped like Notion's (discovery documents, `/register`, `/authorize`, `/token` with PKCE checks and refresh, an MCP endpoint that answers 401 without a valid token); the only real socket is the agent's own callback listener on 127.0.0.1, which a test "browser" function calls.
+The tests use no network and no key: the MCP servers run in-process through the SDK's `createMcpHandler`, and the transport's `fetch` calls them directly. `tests/oauth-server.ts` is a fake OAuth-protected server shaped like Notion's (discovery documents, `/register`, `/authorize`, `/token` with PKCE checks and refresh, an MCP endpoint that answers 401 without a valid token); the only real socket is the agent's own callback listener on 127.0.0.1, which a test "browser" function calls. `tests/blog-oauth.test.ts` shapes the same fake like the protected blog (`/api/mcp`, metadata only at the URL in the 401, no registration with a pre-registered client_id) and checks PKCE, `state` and the `resource` parameter in the authorization, token and refresh requests.

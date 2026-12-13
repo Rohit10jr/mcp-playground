@@ -5,14 +5,14 @@ describe("loadConfig", () => {
   it("uses the blog alone by default", () => {
     const config = loadConfig({});
     expect(config.servers).toEqual([
-      { name: "blog", url: DEFAULT_BLOG_MCP_URL, auth: "none", hint: expect.any(String) },
+      { name: "blog", url: DEFAULT_BLOG_MCP_URL, auth: "oauth", hint: expect.any(String) },
     ]);
     expect(config.oauth).toEqual({ tokensDir: TOKENS_DIR, callbackPort: 8765, timeoutMs: 300_000 });
   });
 
   it("adds Notion, with OAuth, only when NOTION_MCP_URL is set", () => {
     const config = loadConfig({ NOTION_MCP_URL: "https://mcp.notion.com/mcp" });
-    expect(config.servers.map(({ name, auth }) => `${name}:${auth}`)).toEqual(["blog:none", "notion:oauth"]);
+    expect(config.servers.map(({ name, auth }) => `${name}:${auth}`)).toEqual(["blog:oauth", "notion:oauth"]);
     expect(config.servers[1].url).toBe("https://mcp.notion.com/mcp");
   });
 
@@ -20,6 +20,11 @@ describe("loadConfig", () => {
     const config = loadConfig({ NOTION_MCP_URL: "https://mcp.notion.com/mcp", NOTION_TOOLS: "search, fetch", BLOG_TOOLS: "" });
     expect(config.servers[0].allowedTools).toBeUndefined();
     expect(config.servers[1].allowedTools).toEqual(["search", "fetch"]);
+  });
+
+  it("reads a pre-registered OAuth client_id for the blog", () => {
+    expect(loadConfig({ BLOG_OAUTH_CLIENT_ID: " blog-agent " }).servers[0].oauthClientId).toBe("blog-agent");
+    expect(loadConfig({ BLOG_OAUTH_CLIENT_ID: "" }).servers[0]).not.toHaveProperty("oauthClientId");
   });
 
   it("reads the callback port and login timeout", () => {
