@@ -2,49 +2,74 @@ import {
   Client,
   StreamableHTTPClientTransport,
   type CallToolResult,
+  type FetchLike,
+  type OAuthClientProvider,
   type Tool,
-  type Transport,
 } from "@modelcontextprotocol/client";
-import type { ServerConfig } from "./config.ts";
+import type { OAuthSettings, ServerConfig } from "./config.ts";
+import { AgentOAuthProvider, logInWithBrowser, type LoginOptions } from "./oauth.ts";
+import { TokenStore } from "./token-store.ts";
+import { prefixedToolName } from "./tools.ts";
 
-export type ConnectedServer = {
-  config: ServerConfig;
-  client: Client;
-  tools: Tool[];
-};
-
+// A tool as the agent offers it: `name` is what the model sees and calls
+// (`blog__list_posts`), `tool` is the server's own definition, whose
+// `tool.name` (`list_posts`) is what goes into tools/call.
 export type RoutedTool = {
+  name: string;
   server: string;
   tool: Tool;
 };
 
-export type CreateTransport = (server: ServerConfig) => Transport;
+export type ConnectedServer = {
+  config: ServerConfig;
+  client: Client;
+  // Every tool the server offers, and the ones passed on to the model.
+  available: Tool[];
+  tools: RoutedTool[];
+  warnings: string[];
+};
+
+export type ServerFailure = { name: string; message: string };
+
+export type CreateTransport = (server: ServerConfig, authProvider?: OAuthClientProvider) => StreamableHTTPClientTransport;
+
+export type ConnectOptions = {
+  createTransport?: CreateTransport;
+  // Needed when a server has `auth: "oauth"`.
+  oauth?: OAuthSettings & Omit<LoginOptions, "callbackPort" | "timeoutMs">;
+};
 
 const clientInfo = { name: "mcp-playground-agent", version: "0.1.0" };
 
 // One MCP client per server: a Client holds exactly one connection.
-// Streamable HTTP is the transport for remote servers like the blog.
-const httpTransport: CreateTransport = (server) => new StreamableHTTPClientTransport(new URL(server.url));
+// Streamable HTTP is the transport for remote servers like the blog and
+// Notion. A given `fetch` replaces the global one for every request the
+// transport makes, OAuth requests included (used for --verbose).
+export function httpTransports(fetch?: FetchLike): CreateTransport {
+  return (server, authProvider) =>
+    new StreamableHTTPClientTransport(new URL(server.url), {
+      ...(authProvider ? { authProvider } : {}),
+      ...(fetch ? { fetch } : {}),
+    });
+}
 
 export class ServerConnectionError extends Error {}
 
 export class McpConnections {
   readonly servers: ConnectedServer[];
-  private readonly routes = new Map<string, { server: ConnectedServer; tool: Tool }>();
+  // Servers that were configured but could not be used, with the reason.
+  readonly failures: ServerFailure[];
+  private readonly routes = new Map<string, { server: ConnectedServer; tool: RoutedTool }>();
 
-  constructor(servers: ConnectedServer[]) {
+  constructor(servers: ConnectedServer[], failures: ServerFailure[] = []) {
     this.servers = servers;
-    // Tool names are only unique within one server. The LLM sees a single flat
-    // list of tools, so to route its call back to the right server each name
-    // must be unique across all of them; we refuse to start otherwise.
+    this.failures = failures;
+    // Routing: the model calls `notion__search`; this map turns that back
+    // into "send tools/call `search` to the notion server".
     for (const server of servers) {
       for (const tool of server.tools) {
-        const existing = this.routes.get(tool.name);
-        if (existing) {
-          throw new ServerConnectionError(
-            `Tool name "${tool.name}" is offered by both "${existing.server.config.name}" and ` +
-              `"${server.config.name}". Tool names must be unique across servers.`,
-          );
+        if (this.routes.has(tool.name)) {
+          throw new ServerConnectionError(`Two servers produce the tool name "${tool.name}"; server names must differ.`);
         }
         this.routes.set(tool.name, { server, tool });
       }
@@ -52,23 +77,23 @@ export class McpConnections {
   }
 
   get tools(): RoutedTool[] {
-    return [...this.routes.values()].map(({ server, tool }) => ({ server: server.config.name, tool }));
+    return [...this.routes.values()].map(({ tool }) => tool);
   }
 
   find(name: string): RoutedTool | undefined {
-    const route = this.routes.get(name);
-    return route && { server: route.server.config.name, tool: route.tool };
+    return this.routes.get(name)?.tool;
   }
 
-  // Sends tools/call to the server that owns the tool. A failure the tool
-  // itself reports comes back as a normal result with `isError: true`; only
-  // protocol or transport failures (unknown tool, server down, timeout) throw.
+  // Sends tools/call, with the server's own tool name, to the server that
+  // owns the tool. A failure the tool itself reports comes back as a normal
+  // result with `isError: true`; only protocol or transport failures
+  // (unknown tool, server down, timeout) throw.
   async callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const route = this.routes.get(name);
     if (!route) {
       throw new Error(`No connected server offers a tool named "${name}".`);
     }
-    return route.server.client.callTool({ name, arguments: args });
+    return route.server.client.callTool({ name: route.tool.tool.name, arguments: args });
   }
 
   async close(): Promise<void> {
@@ -76,23 +101,64 @@ export class McpConnections {
   }
 }
 
-export async function connectServers(
-  configs: ServerConfig[],
-  createTransport: CreateTransport = httpTransport,
-): Promise<McpConnections> {
+// Connects to every configured server, one after another (a login may need
+// the person at the keyboard). A server that cannot be used is reported in
+// `failures` and skipped, so one server being down or a login being
+// cancelled does not stop the agent from working with the others. Only when
+// no server connects at all is that an error.
+export async function connectServers(configs: ServerConfig[], options: ConnectOptions = {}): Promise<McpConnections> {
   const servers: ConnectedServer[] = [];
-  try {
-    for (const config of configs) {
-      servers.push(await connectServer(config, createTransport));
+  const failures: ServerFailure[] = [];
+  for (const config of configs) {
+    try {
+      servers.push(await connectServer(config, options));
+    } catch (error) {
+      failures.push({ name: config.name, message: errorMessage(error) });
     }
-    return new McpConnections(servers);
-  } catch (error) {
-    await Promise.allSettled(servers.map(({ client }) => client.close()));
-    throw error;
   }
+  if (servers.length === 0) {
+    throw new ServerConnectionError(failures.map(({ message }) => message).join("\n") || "No MCP servers are configured.");
+  }
+  return new McpConnections(servers, failures);
 }
 
-async function connectServer(config: ServerConfig, createTransport: CreateTransport): Promise<ConnectedServer> {
+async function connectServer(config: ServerConfig, options: ConnectOptions): Promise<ConnectedServer> {
+  const createTransport = options.createTransport ?? httpTransports();
+  if (config.auth === "none") {
+    return listServerTools(config, await openClient(config, () => createTransport(config)));
+  }
+
+  const oauth = options.oauth;
+  if (!oauth) {
+    throw new ServerConnectionError(`"${config.name}" needs OAuth, but no OAuth settings were given.`);
+  }
+  const provider = new AgentOAuthProvider(new TokenStore(oauth.tokensDir, config.name, config.url), oauth.callbackPort);
+  // With stored, valid tokens this first attempt simply succeeds.
+  let transport: StreamableHTTPClientTransport | undefined;
+  let client: Client;
+  try {
+    client = await openClient(config, () => (transport = createTransport(config, provider)));
+  } catch (error) {
+    // Only a 401 that the SDK could not settle with stored or refreshed
+    // tokens leaves an authorization URL behind: a person has to log in.
+    // Any other failure (server down, DNS) is reported as it is.
+    const authorizationUrl = provider.takeAuthorizationUrl();
+    if (!authorizationUrl || !transport) {
+      throw error;
+    }
+    try {
+      await logInWithBrowser(config.name, provider, transport, authorizationUrl, oauth);
+    } catch (loginError) {
+      throw new ServerConnectionError(`Could not log in to "${config.name}": ${errorMessage(loginError)}`);
+    }
+    // A started transport cannot be reused, so connect again on a fresh one.
+    // The tokens are in the provider now.
+    client = await openClient(config, () => createTransport(config, provider));
+  }
+  return listServerTools(config, client);
+}
+
+async function openClient(config: ServerConfig, createTransport: () => StreamableHTTPClientTransport): Promise<Client> {
   // `mode: "auto"` first probes the server with `server/discover` and speaks
   // the 2026-07-28 revision (no initialize handshake, no session) when the
   // server offers it, as the blog does. A server that only knows the 2025
@@ -100,7 +166,8 @@ async function connectServer(config: ServerConfig, createTransport: CreateTransp
   // option the SDK always uses the 2025 handshake.
   const client = new Client(clientInfo, { versionNegotiation: { mode: "auto" } });
   try {
-    await client.connect(createTransport(config));
+    await client.connect(createTransport());
+    return client;
   } catch (error) {
     await client.close().catch(() => {});
     const hint = config.hint ? ` ${config.hint}` : "";
@@ -108,18 +175,58 @@ async function connectServer(config: ServerConfig, createTransport: CreateTransp
       `Could not connect to the MCP server "${config.name}" at ${config.url}: ${errorMessage(error).replace(/\.$/, "")}.${hint}`,
     );
   }
+}
 
+async function listServerTools(config: ServerConfig, client: Client): Promise<ConnectedServer> {
   try {
     // Tool discovery. Called without a cursor, listTools() follows the
     // server's `nextCursor` pages itself and returns the full list.
-    const { tools } = await client.listTools();
-    return { config, client, tools };
+    const { tools: available } = await client.listTools();
+    const { offered, warnings } = filterTools(config, available);
+    return { config, client, available, tools: nameTools(config.name, offered), warnings };
   } catch (error) {
     await client.close().catch(() => {});
-    throw new ServerConnectionError(
-      `Connected to "${config.name}" but could not list its tools: ${errorMessage(error)}`,
-    );
+    throw new ServerConnectionError(`Connected to "${config.name}" but could not use its tools: ${errorMessage(error)}`);
   }
+}
+
+// The allow-list. Every tool's name, description and input schema is sent to
+// the model with every request, and a large server can offer dozens of
+// tools: thousands of tokens per request before you have typed a word, which
+// on a free tier quickly hits the tokens-per-minute limit. Offering only the
+// tools you need keeps requests small and helps the model pick the right one.
+export function filterTools(config: ServerConfig, available: Tool[]): { offered: Tool[]; warnings: string[] } {
+  if (!config.allowedTools) {
+    return { offered: available, warnings: [] };
+  }
+  const names = new Set(available.map((tool) => tool.name));
+  const unknown = config.allowedTools.filter((name) => !names.has(name));
+  const warnings = unknown.length
+    ? [
+        `The tool allow-list for "${config.name}" names tools the server does not offer: ${unknown.join(", ")}. ` +
+          `Available: ${[...names].join(", ") || "(none)"}.`,
+      ]
+    : [];
+  return { offered: available.filter((tool) => config.allowedTools!.includes(tool.name)), warnings };
+}
+
+// Gives each tool its prefixed name. Within one server two names can still
+// end up equal after sanitizing or cutting to Groq's length limit; then the
+// model could not tell them apart, so the server is refused with the reason.
+export function nameTools(server: string, tools: Tool[]): RoutedTool[] {
+  const byName = new Map<string, RoutedTool>();
+  for (const tool of tools) {
+    const name = prefixedToolName(server, tool.name);
+    const existing = byName.get(name);
+    if (existing) {
+      throw new ServerConnectionError(
+        `The tools "${existing.tool.name}" and "${tool.name}" of "${server}" both become "${name}" for the model. ` +
+          "Leave one of them out with the server's tool allow-list.",
+      );
+    }
+    byName.set(name, { name, server, tool });
+  }
+  return [...byName.values()];
 }
 
 export function errorMessage(error: unknown): string {

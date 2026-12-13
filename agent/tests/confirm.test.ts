@@ -19,9 +19,9 @@ describe("needsConfirmation", () => {
 });
 
 describe("confirmationQuestion", () => {
-  it("shows the server, tool and arguments", () => {
-    expect(confirmationQuestion("blog", "delete_post", { id: "abc" })).toBe(
-      'Allow blog.delete_post {"id":"abc"}? [y/N] ',
+  it("shows the prefixed tool name and the arguments", () => {
+    expect(confirmationQuestion("blog__delete_post", { id: "abc" })).toBe(
+      'Allow blog__delete_post {"id":"abc"}? [y/N] ',
     );
   });
 });

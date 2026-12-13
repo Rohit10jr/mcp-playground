@@ -5,20 +5,28 @@ import { toFunctionTool, type FunctionTool } from "./tools.ts";
 
 export const MAX_STEPS = 8;
 
-export const SYSTEM_PROMPT = [
-  "You are an assistant that manages the posts of a blog through the tools provided.",
-  "Use the tools to read and change posts; never invent posts, ids or contents.",
-  "Before you get, update or delete a post, look up its id with list_posts or search_posts.",
-  "If a tool reports an error or the user declines a call, explain that briefly and continue.",
-  "Answer concisely.",
-].join(" ");
+// Built from the connected servers, so the same agent works with the blog
+// alone, Notion alone or both. The model only sees tool names, so it is told
+// what the prefix in front of each name means.
+export function systemPrompt(serverNames: string[]): string {
+  return [
+    `You are an assistant that works with these connected services through the tools provided: ${serverNames.join(", ")}.`,
+    'Every tool name starts with the name of its service and two underscores, for example "blog__list_posts" belongs to the blog service.',
+    "Use the tools to read and change data; never invent items, ids or contents.",
+    "Before you get, update or delete an item, look up its id with a list, search or fetch tool.",
+    "If a tool reports an error or the user declines a call, explain that briefly and continue.",
+    "Answer concisely.",
+  ].join(" ");
+}
 
 // What the loop reports while it works, so the terminal can show it.
+// `name` is the prefixed name the model used (`blog__delete_post`), `tool`
+// the server's own name for it (`delete_post`).
 export type LoopEvent =
   | { type: "llm_request"; messages: Message[]; tools: FunctionTool[] }
   | { type: "llm_reply"; message: AssistantMessage }
-  | { type: "tool_call"; server: string; name: string; args: Record<string, unknown> }
-  | { type: "tool_result"; server: string; name: string; text: string; isError: boolean }
+  | { type: "tool_call"; server: string; name: string; tool: string; args: Record<string, unknown> }
+  | { type: "tool_result"; server: string; name: string; tool: string; text: string; isError: boolean }
   | { type: "tool_declined"; server: string; name: string }
   | { type: "tool_failed"; server: string | undefined; name: string; message: string };
 
@@ -30,8 +38,8 @@ export type LoopDeps = {
   maxSteps?: number;
 };
 
-export function newConversation(): Message[] {
-  return [{ role: "system", content: SYSTEM_PROMPT }];
+export function newConversation(serverNames: string[]): Message[] {
+  return [{ role: "system", content: systemPrompt(serverNames) }];
 }
 
 // One user turn. The LLM cannot run tools or speak MCP; it can only ask for a
@@ -41,7 +49,7 @@ export function newConversation(): Message[] {
 // whole conversation and is extended in place.
 export async function runTurn(history: Message[], userText: string, deps: LoopDeps): Promise<string> {
   const { llm, mcp, onEvent = () => {}, maxSteps = MAX_STEPS } = deps;
-  const tools = mcp.tools.map(({ tool }) => toFunctionTool(tool));
+  const tools = mcp.tools.map(({ name, tool }) => toFunctionTool(tool, name));
   history.push({ role: "user", content: userText });
 
   for (let step = 0; step < maxSteps; step++) {
@@ -67,6 +75,8 @@ export async function runTurn(history: Message[], userText: string, deps: LoopDe
 }
 
 async function runToolCall(call: ToolCall, deps: LoopDeps, onEvent: (event: LoopEvent) => void): Promise<string> {
+  // The model names a tool by its prefixed name; the route says which server
+  // owns it and what that server calls it.
   const name = call.function.name;
   const route = deps.mcp.find(name);
   if (!route) {
@@ -84,19 +94,20 @@ async function runToolCall(call: ToolCall, deps: LoopDeps, onEvent: (event: Loop
   }
 
   if (needsConfirmation(route.tool.annotations)) {
-    const approved = await deps.confirm(confirmationQuestion(route.server, name, args));
+    const approved = await deps.confirm(confirmationQuestion(name, args));
     if (!approved) {
       onEvent({ type: "tool_declined", server: route.server, name });
       return `The user declined to run ${name}, so it was not called. Do not retry it unless the user asks.`;
     }
   }
 
-  onEvent({ type: "tool_call", server: route.server, name, args });
+  const tool = route.tool.name;
+  onEvent({ type: "tool_call", server: route.server, name, tool, args });
   try {
     const result = await deps.mcp.callTool(name, args);
     const text = resultText(result);
     const isError = result.isError === true;
-    onEvent({ type: "tool_result", server: route.server, name, text, isError });
+    onEvent({ type: "tool_result", server: route.server, name, tool, text, isError });
     // A tool error result (`isError: true`) is the tool saying "this did not
     // work, here is why" (post not found, invalid input). The text is written
     // for the model, so we pass it on, marked as failed, and the model can
