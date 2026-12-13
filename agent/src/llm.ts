@@ -30,9 +30,32 @@ export interface Llm {
 
 export class LlmError extends Error {}
 
+// What a run of requests cost, as Groq reports it in each reply's `usage`.
+export type UsageTotals = {
+  requests: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+};
+
+export function emptyUsage(): UsageTotals {
+  return { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+}
+
+type ReportedUsage = { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+
+export function addUsage(totals: UsageTotals, usage: ReportedUsage | null | undefined): void {
+  totals.requests += 1;
+  totals.promptTokens += usage?.prompt_tokens ?? 0;
+  totals.completionTokens += usage?.completion_tokens ?? 0;
+  totals.totalTokens += usage?.total_tokens ?? 0;
+}
+
 export class GroqLlm implements Llm {
   private readonly client: Groq;
   private readonly model: string;
+  // Added up over every completed request, for `npm run compare`.
+  readonly usage: UsageTotals = emptyUsage();
 
   constructor(apiKey: string, model: string) {
     this.client = new Groq({ apiKey });
@@ -46,6 +69,7 @@ export class GroqLlm implements Llm {
         messages,
         ...(tools.length > 0 ? { tools, tool_choice: "auto" as const } : {}),
       });
+      addUsage(this.usage, completion.usage);
       const message = completion.choices[0]?.message;
       if (!message) {
         throw new LlmError("Groq returned no message.");
